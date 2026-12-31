@@ -1,0 +1,6 @@
+{
+  "name": "Horus Sandbox",
+  "description": "Unrooted Android application isolation, package inspection, and security management platform using Managed Work Profile and a scoped local vault.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

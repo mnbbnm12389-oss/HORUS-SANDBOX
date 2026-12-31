@@ -1,0 +1,15 @@
+<resources>
+    <string name="app_name">Horus Sandbox</string>
+    <string name="work_profile_admin_desc">Horus Sandbox Managed Work Profile controller for isolated application execution and secure profile cleanup.</string>
+    <string name="nav_command">Command</string>
+    <string name="nav_packages">Packages</string>
+    <string name="nav_sandbox">Sandbox</string>
+    <string name="nav_security">Security</string>
+    <string name="cd_horus_hero">Horus Sandbox geometric obsidian security emblem</string>
+    <string name="cd_navigate_back">Navigate back</string>
+    <string name="cd_open_drawer">Open module menu</string>
+    <string name="cd_import_package">Import package archive</string>
+    <string name="cd_refresh">Refresh status</string>
+    <string name="cd_delete_secure">Securely wipe item</string>
+    <string name="cd_launch_app">Launch application</string>
+</resources>

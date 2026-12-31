@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths xmlns:android="http://schemas.android.com/apk/res/android">
+    <files-path name="horus_shared" path="HORUS_SANDBOX/SharedFiles/" />
+    <files-path name="horus_backups" path="HORUS_SANDBOX/Backups/" />
+</paths>
