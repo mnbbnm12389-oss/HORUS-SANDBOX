@@ -243,12 +243,26 @@ Further physical-device testing and compatibility validation are required before
 
 ### Development Debug vs. Production-Signed Releases
 
-- **Development Debug (`development-debug`)**: Signed with the project's shared `debug.keystore.base64` (`androiddebugkey`) so repeated test builds keep the same signing certificate and can update in place on a test phone. Intended for testing only and always marked as a **GitHub Pre-release**.
+- **Development Debug (`development-debug`)**: If the `HORUS_DEBUG_KEYSTORE_BASE64` repository secret is configured (or `debug.keystore.base64` / `debug.keystore` is present), repeated `development-debug` builds keep the **exact same signing certificate** (`androiddebugkey`) so APKs can update in place on a test phone. If none is present, the workflow generates an ephemeral debug keystore via `keytool` so testing builds still succeed, though updating to a later build signed by a different ephemeral key will require uninstalling first. Always marked as a **GitHub Pre-release** and never labeled as production.
 - **Production Release (`release`)**: Signed with your private upload keystore (`upload` alias via GitHub Secrets) for distribution. Android requires uninstalling a `development-debug` build before installing a `release`-signed build (and vice versa) because their signing certificates differ.
 
-### Required GitHub Secrets for Production Release Signing
+### Required & Optional GitHub Secrets
 
-In **Settings → Secrets and variables → Actions**, add the following repository secrets using a consistent upload keystore (key alias `upload`) so production releases can upgrade in place without uninstalling:
+In **Settings → Secrets and variables → Actions**, configure:
+
+#### Persistent Development Signing (Recommended for `development-debug` updates)
+
+| Secret Name | Purpose |
+|---|---|
+| `HORUS_DEBUG_KEYSTORE_BASE64` | Base64-encoded `.keystore` (`storepass: android`, `alias: androiddebugkey`, `keypass: android`) to keep `development-debug` APKs update-compatible across GitHub runs |
+
+To generate and encode a persistent debug keystore locally:
+```bash
+keytool -genkeypair -noprompt -keystore debug.keystore -storepass android -keypass android -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
+base64 -w 0 debug.keystore
+```
+
+#### Production Release Signing (Required for `release` builds)
 
 | Secret Name | Purpose |
 |---|---|
