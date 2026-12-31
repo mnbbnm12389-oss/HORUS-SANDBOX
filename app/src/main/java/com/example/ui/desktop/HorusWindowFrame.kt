@@ -110,7 +110,7 @@ fun HorusWindowFrame(
       }
       .testTag("desktop_window_${window.windowId}"),
     shape = frameShape,
-    color = HorusObsidian,
+    color = HorusObsidian.copy(alpha = 0.88f),
     border = BorderStroke(if (window.isFocused) 1.5.dp else 1.dp, borderColor),
     tonalElevation = if (window.isFocused) 6.dp else 1.dp,
   ) {

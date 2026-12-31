@@ -387,13 +387,17 @@ fun ApplicationManagerScreen(
             ) {
               Text("Deploy Profile", maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
-            OutlinedButton(
-              onClick = { onLaunchApp(app.packageName) },
-              modifier = Modifier.weight(1f),
-            ) {
-              Icon(Icons.Filled.Launch, contentDescription = null, modifier = Modifier.size(16.dp))
-              Spacer(Modifier.width(4.dp))
-              Text("Launch", maxLines = 1)
+            if (isVerifiedInProfile) {
+              OutlinedButton(
+                onClick = { onLaunchApp(app.packageName) },
+                modifier = Modifier
+                  .weight(1f)
+                  .testTag("app_manager_launch_${app.packageName}"),
+              ) {
+                Icon(Icons.Filled.Launch, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(4.dp))
+                Text("Launch", maxLines = 1)
+              }
             }
             IconButton(
               onClick = { onSecureDelete(app.packageName) },
@@ -639,11 +643,15 @@ fun CloneManagerScreen(
             ) {
               Text(if (app.isCloned) "Unmark Clone" else "Register Clone")
             }
-            OutlinedButton(
-              onClick = { onLaunchSandboxed(app.packageName) },
-              modifier = Modifier.weight(1f),
-            ) {
-              Text("Launch Isolated")
+            if (state.isVerifiedInWorkProfile(app.packageName)) {
+              OutlinedButton(
+                onClick = { onLaunchSandboxed(app.packageName) },
+                modifier = Modifier
+                  .weight(1f)
+                  .testTag("clone_manager_launch_${app.packageName}"),
+              ) {
+                Text("Launch Isolated")
+              }
             }
           }
         }

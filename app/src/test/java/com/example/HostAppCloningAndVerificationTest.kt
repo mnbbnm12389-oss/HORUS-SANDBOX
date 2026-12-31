@@ -203,4 +203,113 @@ class HostAppCloningAndVerificationTest {
     composeTestRule.onNodeWithTag("clone_host_com.test.failed").assertIsDisplayed().performClick()
     assertEquals("com.test.failed", clonedPackage)
   }
+
+  @Test
+  fun `HostApplicationsScreen refuses Installed badge and launch button when package is not verified in Work Profile`() {
+    val testApps = listOf(
+      HostAppInfo("com.test.unverified", "Unverified App", HostAppCategory.OTHER, false),
+    )
+    // Even if a stale CloneInstallState.Installed exists, live verification must win!
+    val cloneStates = mapOf(
+      "com.test.unverified" to CloneInstallState.Installed("stale state"),
+    )
+
+    composeTestRule.setContent {
+      HorusSandboxTheme {
+        HostApplicationsScreen(
+          state = HorusUiState(
+            hostApps = testApps,
+            cloneStates = cloneStates,
+            verifiedWorkProfilePackages = emptySet(),
+          ),
+          onLaunchHostApp = {},
+          onCloneHostApp = {},
+          onLaunchWorkProfileApp = {},
+        )
+      }
+    }
+
+    composeTestRule.onNodeWithText("غير متحقق").assertIsDisplayed()
+    composeTestRule.onNodeWithText("تم التثبيت").assertDoesNotExist()
+    composeTestRule.onNodeWithTag("launch_work_profile_com.test.unverified").assertDoesNotExist()
+    composeTestRule.onNodeWithTag("host_screen_badge_com.test.unverified").assertDoesNotExist()
+  }
+
+  @Test
+  fun `WorkProfileCompanionContent hides launch button when package is not verified in Work Profile`() {
+    val now = System.currentTimeMillis()
+    val stagedApp = com.example.core.db.SandboxAppEntity(
+      packageName = "com.test.staged",
+      displayName = "Staged App",
+      versionName = "1.0",
+      versionCode = 1L,
+      packageFormat = "APK",
+      installState = SandboxInstallState.STAGED.name,
+      isCloned = false,
+      sha256Signature = "abc",
+      signerSubject = "Test",
+      signatureStatus = "UNSIGNED_OR_INVALID",
+      minSdk = 24,
+      targetSdk = 35,
+      requestedPermissionsJson = "[]",
+      riskScore = 10,
+      splitCount = 1,
+      vaultPath = "/tmp/fake.apk",
+      sizeBytes = 1024L,
+      installedAt = now,
+      updatedAt = now,
+    )
+
+    composeTestRule.setContent {
+      HorusSandboxTheme {
+        com.example.ui.desktop.WorkProfileCompanionContent(
+          app = stagedApp,
+          windowId = "win_1",
+          instance = null,
+          state = HorusUiState(apps = listOf(stagedApp), verifiedWorkProfilePackages = emptySet()),
+          onLaunchInWorkProfile = { _, _ -> },
+          onDeployToWorkProfile = { _, _ -> },
+          onOpenNewInstance = {},
+          onOpenSecurityCenter = {},
+        )
+      }
+    }
+
+    composeTestRule.onNodeWithTag("companion_launch_work_profile_com.test.staged").assertDoesNotExist()
+    composeTestRule.onNodeWithTag("companion_app_badge_com.test.staged").assertDoesNotExist()
+  }
+
+  @Test
+  fun `HorusInstallStatusReceiver records real OS status codes and failure messages`() {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    val receiver = com.example.sandboxprofile.HorusInstallStatusReceiver()
+    val pkg = "com.test.receiver.pkg"
+
+    com.example.sandboxprofile.HorusInstallStatusTracker.clear(pkg)
+
+    val intent = android.content.Intent(com.example.sandboxprofile.HorusInstallStatusReceiver.ACTION_INSTALL_STATUS).apply {
+      putExtra(android.content.pm.PackageInstaller.EXTRA_PACKAGE_NAME, pkg)
+      putExtra(android.content.pm.PackageInstaller.EXTRA_SESSION_ID, 42)
+      putExtra(android.content.pm.PackageInstaller.EXTRA_STATUS, android.content.pm.PackageInstaller.STATUS_FAILURE_BLOCKED)
+      putExtra(android.content.pm.PackageInstaller.EXTRA_STATUS_MESSAGE, "Blocked by device policy")
+    }
+    receiver.onReceive(context, intent)
+
+    val result = com.example.sandboxprofile.HorusInstallStatusTracker.latestFor(pkg)
+    assertNotNull(result)
+    assertTrue(result!!.isFailure)
+    assertEquals("STATUS_FAILURE_BLOCKED", result.statusLabel)
+    assertEquals("Blocked by device policy", result.statusMessage)
+    assertEquals(42, result.sessionId)
+  }
+
+  @Test
+  fun `HorusAnimatedBackground renders cleanly behind UI`() {
+    composeTestRule.setContent {
+      HorusSandboxTheme {
+        com.example.ui.components.HorusAnimatedBackground()
+      }
+    }
+    composeTestRule.onNodeWithTag("horus_animated_background").assertIsDisplayed()
+  }
 }

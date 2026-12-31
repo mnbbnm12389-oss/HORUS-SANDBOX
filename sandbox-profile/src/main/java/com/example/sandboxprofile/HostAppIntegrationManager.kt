@@ -80,7 +80,7 @@ class HostAppIntegrationManager(
 
     val fromInstalled = installed.asSequence().mapNotNull { pkgInfo ->
       runCatching {
-        val pkg = pkgInfo.packageName ?: return@runCatching null
+        val pkg = pkgInfo.packageName
         if (pkg == context.packageName) return@runCatching null
         val appInfo = pkgInfo.applicationInfo ?: return@runCatching null
         val label = runCatching { pm.getApplicationLabel(appInfo).toString() }.getOrDefault(pkg)
@@ -231,22 +231,53 @@ class HostAppIntegrationManager(
       pkgInfo?.applicationInfo?.let { pm.getApplicationLabel(it).toString() }
     }.getOrNull() ?: packageName
 
+    val hostCertsMatch = runCatching {
+      val hostInfo = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+        pm.getPackageInfo(packageName, PackageManager.GET_SIGNING_CERTIFICATES)
+      } else {
+        @Suppress("DEPRECATION")
+        pm.getPackageInfo(packageName, PackageManager.GET_SIGNATURES)
+      }
+      val archInfo = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+        pm.getPackageArchiveInfo(stagingArchive.absolutePath, PackageManager.GET_SIGNING_CERTIFICATES)
+      } else {
+        @Suppress("DEPRECATION")
+        pm.getPackageArchiveInfo(stagingArchive.absolutePath, PackageManager.GET_SIGNATURES)
+      }
+      val hostSigners = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+        hostInfo.signingInfo?.apkContentsSigners?.map { it.toCharsString() }?.toSet().orEmpty()
+      } else {
+        @Suppress("DEPRECATION")
+        hostInfo.signatures?.map { it.toCharsString() }?.toSet().orEmpty()
+      }
+      val archSigners = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+        archInfo?.signingInfo?.apkContentsSigners?.map { it.toCharsString() }?.toSet().orEmpty()
+      } else {
+        @Suppress("DEPRECATION")
+        archInfo?.signatures?.map { it.toCharsString() }?.toSet().orEmpty()
+      }
+      hostSigners.isNotEmpty() && hostSigners == archSigners
+    }.getOrDefault(false)
+
+    val realMinSdk = pkgInfo?.applicationInfo?.minSdkVersion ?: 0
+    val realTargetSdk = pkgInfo?.applicationInfo?.targetSdkVersion ?: 0
+
     val stagedEntity = SandboxAppEntity(
       packageName = packageName,
       displayName = appLabel,
-      versionName = pkgInfo?.versionName ?: "1.0",
-      versionCode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) pkgInfo?.longVersionCode ?: 1L
-      else @Suppress("DEPRECATION") (pkgInfo?.versionCode?.toLong() ?: 1L),
+      versionName = pkgInfo?.versionName ?: "",
+      versionCode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) pkgInfo?.longVersionCode ?: 0L
+      else @Suppress("DEPRECATION") (pkgInfo?.versionCode?.toLong() ?: 0L),
       packageFormat = PackageFormat.APK.name,
       installState = SandboxInstallState.STAGED.name,
       isCloned = true,
       sha256Signature = sha,
-      signerSubject = "Original Host App Clone",
-      signatureStatus = SignatureTrustStatus.VERIFIED_SIGNER.name,
-      minSdk = 24,
-      targetSdk = 35,
+      signerSubject = if (hostCertsMatch) "Matched Original Host Signer" else "Unverified Extracted APK",
+      signatureStatus = if (hostCertsMatch) SignatureTrustStatus.VERIFIED_SIGNER.name else SignatureTrustStatus.UNSIGNED_OR_INVALID.name,
+      minSdk = realMinSdk,
+      targetSdk = realTargetSdk,
       requestedPermissionsJson = "[]",
-      riskScore = 10,
+      riskScore = if (hostCertsMatch) 10 else 35,
       splitCount = stagingDir.listFiles { f -> f.extension.equals("apk", ignoreCase = true) }?.size?.coerceAtLeast(1) ?: 1,
       vaultPath = stagingDir.absolutePath,
       sizeBytes = stagingArchive.length(),
@@ -260,24 +291,43 @@ class HostAppIntegrationManager(
     val installOutcome = workProfileManager.installIntoIsolatedProfile(packageName, stagingDir.absolutePath)
     when (installOutcome) {
       is IsolatedInstallOutcome.SessionCommitted -> {
-        // Poll for up to 3 seconds for PackageInstaller to complete
+        // Poll OS verification AND real PackageInstaller broadcast callback
         var isNowInstalled = false
+        var terminalCallback: PackageInstallCallbackResult? = null
         for (i in 1..6) {
           delay(500L)
+          val cb = HorusInstallStatusTracker.latestFor(packageName)
+          if (cb != null && (cb.isFailure || cb.requiresUserAction)) {
+            terminalCallback = cb
+            break
+          }
           if (workProfileManager.verifyInstalledInWorkProfile(packageName)) {
             isNowInstalled = true
             break
           }
         }
-        if (isNowInstalled) {
-          coreRepository.updateInstallState(packageName, SandboxInstallState.WORK_PROFILE_INSTALLED.name)
-          val msg = "تم تثبيت واستخراج ملفات التطبيق بنجاح داخل HORUS Work Profile."
-          onStateChange(CloneInstallState.Installed(msg))
-          Result.success(true)
-        } else {
-          val reason = "فشل التحقق: تم إرسال ملفات APK إلى PackageInstaller لكن نظام Android لم يؤكد اكتمال التثبيت داخل Work Profile بعد انتهاء الجلسة. قد تمنع قيود أمان النظام تثبيت التطبيق."
-          onStateChange(CloneInstallState.Failed(reason))
-          Result.failure(Exception(reason))
+        when {
+          isNowInstalled -> {
+            coreRepository.updateInstallState(packageName, SandboxInstallState.WORK_PROFILE_INSTALLED.name)
+            val msg = "تم التحقق من تثبيت التطبيق فعليًا داخل HORUS Work Profile."
+            onStateChange(CloneInstallState.Installed(msg))
+            Result.success(true)
+          }
+          terminalCallback?.requiresUserAction == true -> {
+            val reason = "يتطلب تدخل المستخدم: ${terminalCallback.statusLabel} — ${terminalCallback.statusMessage}"
+            onStateChange(CloneInstallState.Failed(reason))
+            Result.failure(Exception(reason))
+          }
+          terminalCallback?.isFailure == true -> {
+            val reason = "رفض نظام Android التثبيت: ${terminalCallback.statusLabel} — ${terminalCallback.statusMessage}"
+            onStateChange(CloneInstallState.Failed(reason))
+            Result.failure(Exception(reason))
+          }
+          else -> {
+            val reason = "فشل التحقق: تم إرسال ملفات APK إلى PackageInstaller (session #${installOutcome.sessionId}) لكن نظام Android لم يؤكد وجود التطبيق داخل Work Profile المعزول بعد انتهاء المهلة."
+            onStateChange(CloneInstallState.Failed(reason))
+            Result.failure(Exception(reason))
+          }
         }
       }
       is IsolatedInstallOutcome.ProvisioningRequired -> {
@@ -300,29 +350,33 @@ class HostAppIntegrationManager(
 
   private suspend fun registerInstalledCloneEntity(packageName: String) {
     val pm = context.packageManager
-    val appInfo = runCatching {
+    val pkgInfo = runCatching {
       if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-        pm.getApplicationInfo(packageName, PackageManager.ApplicationInfoFlags.of(0L))
+        pm.getPackageInfo(packageName, PackageManager.PackageInfoFlags.of(0L))
       } else {
         @Suppress("DEPRECATION")
-        pm.getApplicationInfo(packageName, 0)
+        pm.getPackageInfo(packageName, 0)
       }
     }.getOrNull()
-    val label = appInfo?.let { pm.getApplicationLabel(it).toString() } ?: packageName
+    val appInfo = pkgInfo?.applicationInfo
+    val label = appInfo?.let { runCatching { pm.getApplicationLabel(it).toString() }.getOrNull() } ?: packageName
+    val vName = pkgInfo?.versionName ?: ""
+    val vCode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) pkgInfo?.longVersionCode ?: 0L
+    else @Suppress("DEPRECATION") (pkgInfo?.versionCode?.toLong() ?: 0L)
     val now = System.currentTimeMillis()
     val entity = SandboxAppEntity(
       packageName = packageName,
       displayName = label,
-      versionName = "1.0",
-      versionCode = 1L,
+      versionName = vName,
+      versionCode = vCode,
       packageFormat = PackageFormat.APK.name,
       installState = SandboxInstallState.WORK_PROFILE_INSTALLED.name,
       isCloned = true,
       sha256Signature = "device_installed",
-      signerSubject = "Device Verified Host App",
+      signerSubject = "OS Managed Profile Verified",
       signatureStatus = SignatureTrustStatus.VERIFIED_SIGNER.name,
-      minSdk = 24,
-      targetSdk = 35,
+      minSdk = appInfo?.minSdkVersion ?: 0,
+      targetSdk = appInfo?.targetSdkVersion ?: 0,
       requestedPermissionsJson = "[]",
       riskScore = 5,
       splitCount = (appInfo?.splitSourceDirs?.size ?: 0) + 1,

@@ -52,6 +52,14 @@
             </intent-filter>
         </receiver>
 
+        <receiver
+            android:name="com.example.sandboxprofile.HorusInstallStatusReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="com.example.sandboxprofile.INSTALL_STATUS" />
+            </intent-filter>
+        </receiver>
+
         <provider
             android:name="androidx.core.content.FileProvider"
             android:authorities="${applicationId}.fileprovider"

@@ -229,13 +229,30 @@ class WorkProfileManager(
       )
     }
 
+    val isManagedUser = isRunningInsideManagedProfile()
+    if (!isManagedUser) {
+      coreRepository.logSecurityEvent(
+        category = SecurityCategory.PROFILE,
+        severity = SecuritySeverity.CRITICAL,
+        packageName = packageName,
+        title = "Blocked PackageInstaller targeting personal profile",
+        detail = "Current process userId=${status.currentProcessUserId} is not a managed Work Profile user. Refusing to commit PackageInstaller session to personal profile.",
+      )
+      return@withContext IsolatedInstallOutcome.ProvisioningRequired(
+        "Refused to run PackageInstaller because current process (userId=${status.currentProcessUserId}) is not inside a managed Work Profile user. HORUS will never silently install into the personal profile.",
+      )
+    }
+
     val dir = File(stagingDirPath)
     val apkFiles = dir.walkTopDown()
       .filter { it.isFile && it.extension.equals("apk", ignoreCase = true) && it.length() > 0L }
+      .sortedBy { if (it.name.equals("base.apk", ignoreCase = true)) 0 else 1 }
       .toList()
     if (apkFiles.isEmpty()) {
       return@withContext IsolatedInstallOutcome.Failed("No valid staged .apk payload found in $stagingDirPath")
     }
+
+    HorusInstallStatusTracker.clear(packageName)
 
     return@withContext runCatching {
       val installer = context.packageManager.packageInstaller
@@ -245,15 +262,19 @@ class WorkProfileManager(
       val session = installer.openSession(sessionId)
       session.use { activeSession ->
         apkFiles.forEachIndexed { idx, apkFile ->
-          val splitName = "split_${idx}_${apkFile.name}"
-          activeSession.openWrite(splitName, 0, apkFile.length()).use { out ->
+          val entryName = if (apkFile.name.equals("base.apk", ignoreCase = true)) {
+            "base.apk"
+          } else {
+            "split_${idx}_${apkFile.name}"
+          }
+          activeSession.openWrite(entryName, 0, apkFile.length()).use { out ->
             FileInputStream(apkFile).use { input -> input.copyTo(out) }
             activeSession.fsync(out)
           }
         }
-        val callbackIntent = Intent("com.example.sandboxprofile.INSTALL_STATUS").apply {
-          setPackage(context.packageName)
-          putExtra("packageName", packageName)
+        val callbackIntent = Intent(context, HorusInstallStatusReceiver::class.java).apply {
+          action = HorusInstallStatusReceiver.ACTION_INSTALL_STATUS
+          putExtra(HorusInstallStatusReceiver.EXTRA_TARGET_PACKAGE, packageName)
         }
         val piFlags = PendingIntent.FLAG_UPDATE_CURRENT or
           if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) PendingIntent.FLAG_MUTABLE else 0
@@ -266,7 +287,7 @@ class WorkProfileManager(
         severity = SecuritySeverity.INFO,
         packageName = packageName,
         title = "Dispatched PackageInstaller session",
-        detail = "Committed ${apkFiles.size} verified APK split(s) to Managed Profile PackageInstaller (session $sessionId).",
+        detail = "Committed ${apkFiles.size} APK part(s) to PackageInstaller for managed userId=${status.currentProcessUserId} (session $sessionId).",
       )
       IsolatedInstallOutcome.SessionCommitted(sessionId, packageName)
     }.getOrElse { err ->
@@ -347,7 +368,8 @@ class WorkProfileManager(
     packageName: String,
     launchBoundsPx: android.graphics.Rect? = null,
   ): WorkProfileLaunchResult {
-    val profiles: List<UserHandle> = runCatching { userManager?.userProfiles.orEmpty() }.getOrDefault(emptyList())
+    // Strictly query ONLY verified isolated Work Profile handles — never the personal host profile.
+    val profiles: List<UserHandle> = getVerifiedWorkProfileHandles()
     val targetProfile = profiles.firstOrNull { profile ->
       runCatching {
         launcherApps?.getActivityList(packageName, profile)?.isNotEmpty() == true
@@ -356,7 +378,7 @@ class WorkProfileManager(
       launched = false,
       usedFreeformBounds = false,
       targetUserHandle = null,
-      detail = "Package $packageName is not installed in any active Managed Work Profile.",
+      detail = "Package $packageName is not verified in an isolated Managed Work Profile.",
     )
 
     val activityInfo = launcherApps?.getActivityList(packageName, targetProfile)?.firstOrNull()
@@ -402,12 +424,31 @@ class WorkProfileManager(
     }
   }
 
-  private fun getVerifiedWorkProfileHandles(): List<UserHandle> {
+  fun isRunningInsideManagedProfile(): Boolean {
+    val currentUserId = android.os.Process.myUid() / 100_000
+    val osManagedFlag = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+      runCatching { userManager?.isManagedProfile == true }.getOrDefault(false)
+    } else {
+      false
+    }
+    return osManagedFlag || (currentUserId != 0 && runCatching { dpm?.isProfileOwnerApp(context.packageName) == true }.getOrDefault(false))
+  }
+
+  /**
+   * Returns ONLY the UserHandle(s) that represent the isolated Managed Work Profile.
+   *
+   * Critical isolation rule:
+   * - When HORUS is the active Profile Owner, HORUS runs INSIDE the managed profile user itself.
+   *   UserManager.getUserProfiles() returns BOTH personal user 0 and the work profile user.
+   *   Therefore we must return strictly [android.os.Process.myUserHandle()] — NEVER all profiles.
+   * - When HORUS is NOT Profile Owner (running in personal user), return only profiles != myUserHandle.
+   */
+  internal fun getVerifiedWorkProfileHandles(): List<UserHandle> {
     val status = inspectProfileStatus()
     val myHandle = android.os.Process.myUserHandle()
     val profiles = runCatching { userManager?.userProfiles.orEmpty() }.getOrDefault(emptyList())
     if (status.isProfileOwner) {
-      return if (profiles.isEmpty()) listOf(myHandle) else profiles
+      return if (isRunningInsideManagedProfile()) listOf(myHandle) else emptyList()
     }
     return profiles.filter { it != myHandle }
   }
@@ -416,7 +457,7 @@ class WorkProfileManager(
     if (packageName.isBlank()) return false
     val status = inspectProfileStatus()
     val workHandles = getVerifiedWorkProfileHandles()
-    if (!status.isProfileOwner && workHandles.isEmpty()) return false
+    if (workHandles.isEmpty()) return false
 
     val viaLauncherApps = workHandles.any { handle ->
       runCatching {
@@ -425,7 +466,8 @@ class WorkProfileManager(
     }
     if (viaLauncherApps) return true
 
-    if (status.isProfileOwner) {
+    // Only fall back to context.packageManager when HORUS itself is running INSIDE the managed profile user.
+    if (status.isProfileOwner && isRunningInsideManagedProfile()) {
       return runCatching {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
           context.packageManager.getPackageInfo(packageName, PackageManager.PackageInfoFlags.of(0L))

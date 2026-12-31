@@ -80,6 +80,7 @@ import com.example.sandboxprofile.desktop.DesktopWindowRecord
 import com.example.storage.VaultFileEntry
 import com.example.storage.VaultZone
 import com.example.ui.HorusUiState
+import com.example.ui.components.HorusAnimatedBackground
 import com.example.ui.components.HorusBadgedAppIcon
 import com.example.ui.navigation.HorusScreen
 import com.example.ui.screens.ApplicationManagerScreen
@@ -264,17 +265,19 @@ fun HorusDesktopWorkspace(
   BoxWithConstraints(
     modifier = modifier
       .fillMaxSize()
-      .background(
-        Brush.radialGradient(
-          colors = listOf(HorusSlateDeep, HorusObsidian),
-          radius = 1200f,
-        ),
-      )
-      .then(
-        if (showGrid) {
-          Modifier.drawBehind {
+      .background(HorusObsidian)
+      .testTag("horus_virtual_desktop"),
+  ) {
+    // Full-frame seamless animated HORUS SANDBOX background (official attached GIF + ambient energy)
+    HorusAnimatedBackground(modifier = Modifier.fillMaxSize())
+
+    if (showGrid) {
+      Box(
+        modifier = Modifier
+          .fillMaxSize()
+          .drawBehind {
             val stepPx = 32.dp.toPx()
-            val gridColor = HorusSlateBorder.copy(alpha = 0.28f)
+            val gridColor = HorusSlateBorder.copy(alpha = 0.16f)
             var x = 0f
             while (x <= size.width) {
               drawLine(gridColor, Offset(x, 0f), Offset(x, size.height), strokeWidth = 1f)
@@ -285,13 +288,10 @@ fun HorusDesktopWorkspace(
               drawLine(gridColor, Offset(0f, y), Offset(size.width, y), strokeWidth = 1f)
               y += stepPx
             }
-          }
-        } else {
-          Modifier
-        },
+          },
       )
-      .testTag("horus_virtual_desktop"),
-  ) {
+    }
+
     val hostW = maxWidth.value
     val hostH = maxHeight.value
     LaunchedEffect(hostW, hostH, state.displayProfile) {

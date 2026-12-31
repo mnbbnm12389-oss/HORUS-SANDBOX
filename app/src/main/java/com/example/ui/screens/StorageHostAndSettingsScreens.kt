@@ -370,8 +370,14 @@ fun HostApplicationsScreen(
                   HorusStatusBadge(label = "جاري التثبيت", tone = HorusTone.AMBER)
                 }
               }
-              cloneState is CloneInstallState.Installed || isVerifiedInWorkProfile -> {
+              cloneState is CloneInstallState.Installed && isVerifiedInWorkProfile -> {
                 HorusStatusBadge(label = "تم التثبيت", tone = HorusTone.EMERALD)
+              }
+              isVerifiedInWorkProfile -> {
+                HorusStatusBadge(label = "تم التثبيت", tone = HorusTone.EMERALD)
+              }
+              cloneState is CloneInstallState.Installed && !isVerifiedInWorkProfile -> {
+                HorusStatusBadge(label = "غير متحقق", tone = HorusTone.CRIMSON)
               }
               cloneState is CloneInstallState.Failed -> {
                 HorusStatusBadge(label = "فشل التثبيت", tone = HorusTone.CRIMSON)

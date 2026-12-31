@@ -815,18 +815,21 @@ fun WorkProfileCompanionContent(
     }
 
     if (app != null) {
+      val isVerifiedCompanion = state.isVerifiedInWorkProfile(app.packageName)
       item {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-          Button(
-            onClick = { onLaunchInWorkProfile(app.packageName, windowId) },
-            colors = ButtonDefaults.buttonColors(containerColor = HorusAmber, contentColor = HorusObsidian),
-            modifier = Modifier
-              .fillMaxWidth()
-              .testTag("companion_launch_work_profile_${app.packageName}"),
-          ) {
-            Icon(Icons.Filled.Launch, contentDescription = null, modifier = Modifier.size(18.dp))
-            Spacer(Modifier.width(6.dp))
-            Text("Launch Inside Managed Work Profile")
+          if (isVerifiedCompanion) {
+            Button(
+              onClick = { onLaunchInWorkProfile(app.packageName, windowId) },
+              colors = ButtonDefaults.buttonColors(containerColor = HorusAmber, contentColor = HorusObsidian),
+              modifier = Modifier
+                .fillMaxWidth()
+                .testTag("companion_launch_work_profile_${app.packageName}"),
+            ) {
+              Icon(Icons.Filled.Launch, contentDescription = null, modifier = Modifier.size(18.dp))
+              Spacer(Modifier.width(6.dp))
+              Text("Launch Inside Managed Work Profile")
+            }
           }
           Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
             FilledTonalButton(
