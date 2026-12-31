@@ -34,6 +34,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.shadow
@@ -78,9 +79,19 @@ fun HorusWindowFrame(
 ) {
   val baseDensity = LocalDensity.current
   val isMaximized = window.windowState == WindowDisplayState.MAXIMIZED
-  val borderColor = if (window.isFocused) HorusAmber else HorusSlateBorder
-  val titleBarBg = if (window.isFocused) HorusSlateElevated else HorusSlateDeep
-  val frameShape = if (isMaximized) RoundedCornerShape(8.dp) else RoundedCornerShape(14.dp)
+  val borderColor by androidx.compose.animation.animateColorAsState(
+    targetValue = if (window.isFocused) HorusAmber.copy(alpha = 0.85f) else HorusSlateBorder.copy(alpha = 0.78f),
+    label = "horus_window_border_color",
+  )
+  val titleBarBg by androidx.compose.animation.animateColorAsState(
+    targetValue = if (window.isFocused) HorusSlateElevated.copy(alpha = 0.96f) else HorusSlateDeep.copy(alpha = 0.90f),
+    label = "horus_window_title_bg",
+  )
+  val elevationDp by androidx.compose.animation.core.animateDpAsState(
+    targetValue = if (window.isFocused) 16.dp else 4.dp,
+    label = "horus_window_elevation",
+  )
+  val frameShape = if (isMaximized) RoundedCornerShape(10.dp) else RoundedCornerShape(16.dp)
 
   val positioningModifier = if (isMaximized) {
     modifier
@@ -101,7 +112,7 @@ fun HorusWindowFrame(
 
   Surface(
     modifier = positioningModifier
-      .shadow(if (window.isFocused) 14.dp else 4.dp, shape = frameShape)
+      .shadow(elevationDp, shape = frameShape)
       .pointerInput(window.windowId) {
         awaitEachGesture {
           awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
@@ -110,7 +121,7 @@ fun HorusWindowFrame(
       }
       .testTag("desktop_window_${window.windowId}"),
     shape = frameShape,
-    color = HorusObsidian.copy(alpha = 0.88f),
+    color = HorusObsidian.copy(alpha = 0.90f),
     border = BorderStroke(if (window.isFocused) 1.5.dp else 1.dp, borderColor),
     tonalElevation = if (window.isFocused) 6.dp else 1.dp,
   ) {

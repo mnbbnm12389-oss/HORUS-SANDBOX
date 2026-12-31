@@ -39,7 +39,12 @@ class HorusDesktopUiTest {
     }
     composeTestRule.waitForIdle()
 
-    // Main UI opens inside HORUS Virtual Desktop with taskbar and initial Command Center window
+    // App opens on clear Home Dashboard first; open the Desktop tab to access virtual workspace
+    composeTestRule.onNodeWithTag("horus_home_dashboard").assertIsDisplayed()
+    composeTestRule.onNodeWithTag("nav_tab_tab_desktop").performClick()
+    composeTestRule.waitForIdle()
+
+    // Desktop workspace renders taskbar and initial Command Center window
     composeTestRule.onNodeWithTag("horus_virtual_desktop").assertIsDisplayed()
     composeTestRule.onNodeWithTag("desktop_internal_taskbar").assertIsDisplayed()
     val firstWinId = vm.uiState.value.desktopState.windows.first().windowId
@@ -104,6 +109,9 @@ class HorusDesktopUiTest {
         HorusSandboxRoot(viewModel = vm)
       }
     }
+    composeTestRule.waitForIdle()
+
+    composeTestRule.onNodeWithTag("nav_tab_tab_desktop").performClick()
     composeTestRule.waitForIdle()
 
     composeTestRule.onNodeWithTag("desktop_running_apps_btn").performClick()

@@ -288,9 +288,9 @@ fun HorusAnimatedBackground(
       for (p in particles) {
         val progress = (particlePhase * p.speedMultiplier + p.phase) % 1f
         val y = h * (1.02f - progress * 0.95f)
-        val sway = sin((progress * 2f * PI).toDouble()).toFloat() * (w * 0.015f)
+        val sway = sin(progress * 2f * PI).toFloat() * (w * 0.015f)
         val x = w * p.xFraction + sway
-        val fade = sin((progress * PI).toDouble()).toFloat().coerceIn(0f, 1f)
+        val fade = sin(progress * PI).toFloat().coerceIn(0f, 1f)
         val color = if (p.isGold) HorusAmberBright else HorusCyan
         drawCircle(
           color = color.copy(alpha = 0.42f * fade),
@@ -305,7 +305,7 @@ fun HorusAnimatedBackground(
       }
 
       // Soft ambient edge blue arc sway on the sides (subtle cosine breathing)
-      val breathe = (cos((particlePhase * 2f * PI).toDouble()).toFloat() * 0.5f + 0.5f)
+      val breathe = (cos(particlePhase * 2f * PI).toFloat() * 0.5f + 0.5f)
       drawRect(
         brush = Brush.verticalGradient(
           colors = listOf(

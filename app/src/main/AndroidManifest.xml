@@ -37,6 +37,13 @@
             </intent-filter>
         </activity>
 
+        <activity
+            android:name=".HorusCloneContainerActivity"
+            android:exported="false"
+            android:label="@string/app_name"
+            android:process=":horus_clone_runtime"
+            android:theme="@style/Theme.HorusSandbox" />
+
         <receiver
             android:name="com.example.sandboxprofile.HorusDeviceAdminReceiver"
             android:description="@string/work_profile_admin_desc"

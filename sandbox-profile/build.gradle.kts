@@ -20,6 +20,7 @@ android {
 dependencies {
   implementation(project(":core"))
   implementation(project(":storage"))
+  implementation(project(":package-engine"))
   implementation(libs.androidx.core.ktx)
   implementation(libs.kotlinx.coroutines.android)
 

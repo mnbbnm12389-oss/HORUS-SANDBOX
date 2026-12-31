@@ -8,6 +8,7 @@ import android.os.Build
 import com.example.core.crypto.KeystoreVaultCipher
 import com.example.core.db.AppSecurityPolicyEntity
 import com.example.core.db.SandboxAppEntity
+import com.example.core.model.InspectionVerdict
 import com.example.core.model.PackageFormat
 import com.example.core.model.SandboxInstallState
 import com.example.core.model.SecurityCategory
@@ -17,7 +18,9 @@ import com.example.core.repo.HorusCoreRepository
 import com.example.storage.ArchiveExtractionLimits
 import com.example.storage.HorusStorageManager
 import com.example.storage.VaultZone
+import com.example.storage.ZipLimitExceededException
 import com.example.storage.ZipSecurityGuards
+import com.example.storage.ZipSecurityViolationException
 import java.io.BufferedInputStream
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
@@ -36,8 +39,23 @@ class PackageInspector(
   private val context: Context,
   private val storageManager: HorusStorageManager,
   private val coreRepository: HorusCoreRepository,
-  private val extractionLimits: ArchiveExtractionLimits = ArchiveExtractionLimits(),
+  private val apkInspectionLimits: ArchiveExtractionLimits = ArchiveExtractionLimits.forApkInspection(),
+  private val bundleInspectionLimits: ArchiveExtractionLimits = ArchiveExtractionLimits.forSplitBundleInspection(),
 ) {
+
+  /** Secondary constructor preserving compatibility with callers passing a single custom limits object. */
+  constructor(
+    context: Context,
+    storageManager: HorusStorageManager,
+    coreRepository: HorusCoreRepository,
+    extractionLimits: ArchiveExtractionLimits,
+  ) : this(
+    context = context,
+    storageManager = storageManager,
+    coreRepository = coreRepository,
+    apkInspectionLimits = extractionLimits,
+    bundleInspectionLimits = extractionLimits,
+  )
 
   internal var testArchiveInfoOverride: ((File) -> PackageInfo?)? = null
 
@@ -67,11 +85,17 @@ class PackageInspector(
       val (importedFile, sha256) = storageManager.importUriToZone(
         uri = uri,
         zone = VaultZone.PACKAGES,
-        maxImportBytes = extractionLimits.maxTotalExtractedBytes,
+        maxImportBytes = maxOf(apkInspectionLimits.maxTotalExtractedBytes, bundleInspectionLimits.maxTotalExtractedBytes),
       )
       inspectLocalArchive(importedFile, precomputedSha256 = sha256)
     }
   }
+
+  private data class ZipScanStats(
+    val entryCount: Int = 0,
+    val totalUncompressedBytes: Long = 0L,
+    val duplicateEntryName: String? = null,
+  )
 
   suspend fun inspectLocalArchive(
     archiveFile: File,
@@ -80,15 +104,17 @@ class PackageInspector(
     require(archiveFile.exists() && archiveFile.isFile) {
       "Package archive not found: ${archiveFile.name}"
     }
-    if (archiveFile.length() > extractionLimits.maxTotalExtractedBytes) {
-      throw SecurityException("Package archive exceeds maximum permitted size (${extractionLimits.maxTotalExtractedBytes} bytes)")
+    val format = detectFormat(archiveFile)
+    val activeLimits = if (format == PackageFormat.APK) apkInspectionLimits else bundleInspectionLimits
+
+    if (archiveFile.length() > activeLimits.maxTotalExtractedBytes) {
+      throw SecurityException("Package archive exceeds maximum permitted size (${activeLimits.maxTotalExtractedBytes} bytes)")
     }
     if (archiveFile.length() < 4L) {
       throw IllegalArgumentException("Corrupted or empty package archive: ${archiveFile.name}")
     }
 
-    val archiveSha = precomputedSha256 ?: KeystoreVaultCipher.sha256Hex(archiveFile.readBytes())
-    val format = detectFormat(archiveFile)
+    val archiveSha = precomputedSha256 ?: computeFileSha256(archiveFile)
     val stagingDir = File(
       storageManager.zoneDir(VaultZone.APPLICATIONS),
       archiveFile.nameWithoutExtension.replace(Regex("[^a-zA-Z0-9._-]"), "_") + "_" + archiveSha.take(8),
@@ -96,16 +122,25 @@ class PackageInspector(
 
     val extractedApks = mutableListOf<File>()
     val obbFiles = mutableListOf<String>()
+    val obbExtractedPaths = mutableListOf<String>()
     var baseApkFile: File? = null
     var bundleManifestJson: JSONObject? = null
     var corruptArchiveError: String? = null
+    var limitExceededError: String? = null
+    var securityViolationError: String? = null
+    var scanStats = ZipScanStats()
 
     if (format == PackageFormat.APK) {
-      // Verify the APK itself is a structurally valid ZIP container (catches corrupt/truncated APK files)
+      // Streaming bounded ZIP verification — NEVER unpacks the whole APK onto disk
       runCatching {
-        verifyZipIntegrity(archiveFile)
+        scanStats = verifyZipIntegrity(archiveFile, activeLimits)
       }.onFailure { err ->
-        corruptArchiveError = err.message ?: "Invalid APK ZIP structure"
+        when (err) {
+          is ZipLimitExceededException -> limitExceededError = err.message ?: "APK exceeded configured security quota"
+          is ZipSecurityViolationException -> securityViolationError = err.message ?: "Active ZIP security violation"
+          is IllegalArgumentException -> securityViolationError = err.message ?: "Unsafe archive entry path"
+          else -> corruptArchiveError = err.message ?: "Invalid APK ZIP structure"
+        }
       }
       val stagedBase = File(stagingDir, "base.apk")
       archiveFile.copyTo(stagedBase, overwrite = true)
@@ -114,21 +149,28 @@ class PackageInspector(
     } else {
       var entryCount = 0
       var totalExtractedBytes = 0L
+      val seenEntries = HashSet<String>()
       runCatching {
         ZipInputStream(BufferedInputStream(FileInputStream(archiveFile))).use { zis ->
           var entry = zis.nextEntry
           while (entry != null) {
             entryCount++
-            if (entryCount > extractionLimits.maxEntries) {
-              throw SecurityException("Bundle exceeds max ZIP entry count (${extractionLimits.maxEntries})")
+            if (entryCount > activeLimits.maxEntries) {
+              throw ZipLimitExceededException(
+                "Bundle contains more than ${activeLimits.maxEntries} ZIP entries (quota exceeded — review required)",
+              )
             }
+            val normalizedName = ZipSecurityGuards.validateSafeEntryName(entry.name)
             if (!entry.isDirectory) {
-              val target = ZipSecurityGuards.resolveSafeEntryTarget(stagingDir, entry.name)
-              val lower = entry.name.replace('\\', '/').lowercase()
+              if (activeLimits.rejectDuplicateEntries && !seenEntries.add(normalizedName)) {
+                throw ZipSecurityViolationException("Duplicate/conflicting ZIP entry detected: $normalizedName")
+              }
+              val target = ZipSecurityGuards.resolveSafeEntryTarget(stagingDir, normalizedName)
+              val lower = normalizedName.lowercase()
               if (lower.endsWith(".apk")) {
                 target.parentFile?.mkdirs()
                 FileOutputStream(target).use { fos ->
-                  totalExtractedBytes += ZipSecurityGuards.copyEntryBounded(entry, zis, fos, totalExtractedBytes, extractionLimits)
+                  totalExtractedBytes += ZipSecurityGuards.copyEntryBounded(entry, zis, fos, totalExtractedBytes, activeLimits)
                 }
                 extractedApks += target
                 if (target.name.equals("base.apk", ignoreCase = true) ||
@@ -137,37 +179,56 @@ class PackageInspector(
                   baseApkFile = target
                 }
               } else if (lower.endsWith(".obb")) {
-                totalExtractedBytes += ZipSecurityGuards.copyEntryBounded(entry, zis, null, totalExtractedBytes, extractionLimits)
-                obbFiles += target.name
+                val obbDir = File(stagingDir, "OBB").apply { mkdirs() }
+                val safeObbFile = ZipSecurityGuards.resolveSafeEntryTarget(obbDir, File(normalizedName).name)
+                FileOutputStream(safeObbFile).use { fos ->
+                  totalExtractedBytes += ZipSecurityGuards.copyEntryBounded(entry, zis, fos, totalExtractedBytes, activeLimits)
+                }
+                obbFiles += safeObbFile.name
+                obbExtractedPaths += safeObbFile.absolutePath
               } else if (lower == "manifest.json" || lower == "info.json") {
                 val baos = ByteArrayOutputStream()
-                totalExtractedBytes += ZipSecurityGuards.copyEntryBounded(entry, zis, baos, totalExtractedBytes, extractionLimits)
+                totalExtractedBytes += ZipSecurityGuards.copyEntryBounded(entry, zis, baos, totalExtractedBytes, activeLimits)
                 val raw = baos.toByteArray().toString(Charsets.UTF_8)
                 bundleManifestJson = runCatching { JSONObject(raw) }.getOrNull()
               } else {
-                totalExtractedBytes += ZipSecurityGuards.copyEntryBounded(entry, zis, null, totalExtractedBytes, extractionLimits)
+                totalExtractedBytes += ZipSecurityGuards.copyEntryBounded(entry, zis, null, totalExtractedBytes, activeLimits)
               }
             }
             zis.closeEntry()
             entry = zis.nextEntry
           }
         }
+        scanStats = ZipScanStats(entryCount = entryCount, totalUncompressedBytes = totalExtractedBytes)
       }.onFailure { err ->
-        if (err is IllegalArgumentException || err is SecurityException) throw err
-        corruptArchiveError = err.message ?: "Corrupted bundle ZIP stream"
+        scanStats = ZipScanStats(entryCount = entryCount, totalUncompressedBytes = totalExtractedBytes)
+        when (err) {
+          is ZipLimitExceededException -> limitExceededError = err.message ?: "Bundle exceeded configured security quota"
+          is ZipSecurityViolationException -> securityViolationError = err.message ?: "Active ZIP security violation"
+          is IllegalArgumentException -> securityViolationError = err.message ?: "Unsafe archive entry path"
+          else -> corruptArchiveError = err.message ?: "Corrupted bundle ZIP stream"
+        }
       }
       if (baseApkFile == null && extractedApks.isNotEmpty()) {
         baseApkFile = extractedApks.first()
       }
-      if (entryCount == 0 && corruptArchiveError == null) {
+      if (entryCount == 0 && corruptArchiveError == null && limitExceededError == null && securityViolationError == null) {
         corruptArchiveError = "Bundle archive contains 0 ZIP entries"
       }
+    }
+
+    val splitAnalysis = SplitBundleAnalyzer.analyze(
+      apkFiles = extractedApks,
+      scanLimits = activeLimits,
+    )
+    if (baseApkFile == null && splitAnalysis.baseApkFile != null) {
+      baseApkFile = splitAnalysis.baseApkFile
     }
 
     val pm = context.packageManager
     val basePkgInfo = baseApkFile?.let { queryArchiveInfo(pm, it) }
     val appInfo = basePkgInfo?.applicationInfo?.apply {
-      baseApkFile?.let {
+      baseApkFile.let {
         sourceDir = it.absolutePath
         publicSourceDir = it.absolutePath
       }
@@ -216,21 +277,48 @@ class PackageInspector(
       allApks = extractedApks,
     )
 
+    // Keep SignatureTrustStatus honest and separate from resource quota limits
     val finalSigStatus = when {
-      corruptArchiveError != null || hasMalformedPkgName -> SignatureTrustStatus.TAMPERED
+      securityViolationError != null || corruptArchiveError != null || hasMalformedPkgName -> SignatureTrustStatus.TAMPERED
       splitMismatchNames.isNotEmpty() -> SignatureTrustStatus.MISMATCHED_SPLIT_SIGNATURES
       else -> baseSigStatus
     }
 
+    val verdict = when {
+      securityViolationError != null || corruptArchiveError != null || hasMalformedPkgName ->
+        InspectionVerdict.CORRUPTED_OR_TAMPERED
+      limitExceededError != null ->
+        InspectionVerdict.SECURITY_LIMIT_EXCEEDED
+      splitMismatchNames.isNotEmpty() ->
+        InspectionVerdict.SPLIT_SIGNATURE_MISMATCH
+      finalSigStatus == SignatureTrustStatus.UNSIGNED_OR_INVALID ->
+        InspectionVerdict.UNSIGNED_OR_INVALID_SIGNATURE
+      sensitive.isNotEmpty() || targetSdk in 1..28 ->
+        InspectionVerdict.VALID_NEEDS_REVIEW
+      else ->
+        InspectionVerdict.VALID_VERIFIED
+    }
+
+    val rejectionReason = securityViolationError
+      ?: corruptArchiveError
+      ?: limitExceededError
+      ?: splitAnalysis.rejectionReasons.firstOrNull()?.takeIf { format != PackageFormat.APK || !splitAnalysis.isAbiCompatible }
+
     val findings = buildList {
+      if (securityViolationError != null) {
+        add("Security violation blocked: $securityViolationError")
+      }
       if (corruptArchiveError != null) {
         add("Corrupted or invalid archive detected: $corruptArchiveError")
+      }
+      if (limitExceededError != null) {
+        add("Archive exceeded inspection quota (NOT proof of tampering or malware): $limitExceededError")
       }
       if (hasMalformedPkgName) {
         add("Malformed package identifier '$rawManifestPkg' rejected by metadata validator.")
       }
       if (basePkgInfo == null) {
-        add("Binary AndroidManifest could not be parsed by host PackageManager (corrupt or non-standard APK).")
+        add("Binary AndroidManifest could not be parsed by host PackageManager.")
       }
       if (splitMismatchNames.isNotEmpty()) {
         add("Split signature or package mismatch detected in: ${splitMismatchNames.joinToString(", ")}.")
@@ -255,13 +343,17 @@ class PackageInspector(
       }
     }
 
-    val riskScore = (
-      (if (finalSigStatus != SignatureTrustStatus.VERIFIED_SIGNER) 45 else 0) +
-        (if (splitMismatchNames.isNotEmpty()) 35 else 0) +
-        (if (corruptArchiveError != null || hasMalformedPkgName) 40 else 0) +
-        (sensitive.size * 10) +
-        (if (targetSdk in 1..28) 15 else 0)
-      ).coerceIn(5, 100)
+    // Nuanced risk scoring — exceeding a single ZIP quota NEVER auto-scores 100/100
+    val rawRisk = when (verdict) {
+      InspectionVerdict.CORRUPTED_OR_TAMPERED -> 85 + (if (securityViolationError != null) 15 else 0)
+      InspectionVerdict.SECURITY_LIMIT_EXCEEDED ->
+        40 + (if (finalSigStatus != SignatureTrustStatus.VERIFIED_SIGNER) 20 else 0) + (sensitive.size * 5).coerceAtMost(20)
+      InspectionVerdict.SPLIT_SIGNATURE_MISMATCH -> 75 + (sensitive.size * 5).coerceAtMost(20)
+      InspectionVerdict.UNSIGNED_OR_INVALID_SIGNATURE -> 45 + (sensitive.size * 8).coerceAtMost(35)
+      InspectionVerdict.VALID_NEEDS_REVIEW -> 10 + (sensitive.size * 8).coerceAtMost(45) + (if (targetSdk in 1..28) 10 else 0)
+      InspectionVerdict.VALID_VERIFIED -> 5
+    }
+    val riskScore = rawRisk.coerceIn(5, 100)
 
     val report = PackageInspectionReport(
       fileName = archiveFile.name,
@@ -284,35 +376,53 @@ class PackageInspector(
       signerSubject = signerSubject,
       signatureStatus = finalSigStatus,
       riskScore = riskScore,
-      riskFindings = findings,
+      riskFindings = findings + splitAnalysis.rejectionReasons,
       stagedVaultPath = stagingDir.absolutePath,
       sizeBytes = archiveFile.length(),
+      inspectionVerdict = verdict,
+      archiveEntryCount = scanStats.entryCount,
+      archiveEntryLimit = activeLimits.maxEntries,
+      archiveTotalUncompressedBytes = scanStats.totalUncompressedBytes,
+      rejectionReason = rejectionReason,
+      splitParts = splitAnalysis.parts,
+      nativeAbis = splitAnalysis.allNativeAbis,
+      matchedHostAbi = splitAnalysis.matchedHostAbi,
+      obbExtractedPaths = obbExtractedPaths,
+      providersCount = basePkgInfo?.providers?.size ?: 0,
     )
 
     persistInspectionReport(report)
     report
   }
 
-  private fun verifyZipIntegrity(file: File) {
+  private fun verifyZipIntegrity(file: File, limits: ArchiveExtractionLimits): ZipScanStats {
     var count = 0
     var total = 0L
+    val seen = HashSet<String>()
     ZipInputStream(BufferedInputStream(FileInputStream(file))).use { zis ->
       var entry = zis.nextEntry
       while (entry != null) {
         count++
-        if (count > extractionLimits.maxEntries) {
-          throw SecurityException("APK exceeds maximum ZIP entries (${extractionLimits.maxEntries})")
+        if (count > limits.maxEntries) {
+          throw ZipLimitExceededException(
+            "APK contains more than ${limits.maxEntries} ZIP entries (quota exceeded — not proof of tampering)",
+          )
         }
+        val normalized = ZipSecurityGuards.validateSafeEntryName(entry.name)
         if (!entry.isDirectory) {
-          total += ZipSecurityGuards.copyEntryBounded(entry, zis, null, total, extractionLimits)
+          if (limits.rejectDuplicateEntries && !seen.add(normalized)) {
+            throw ZipSecurityViolationException("Duplicate or conflicting ZIP entry detected: $normalized")
+          }
+          total += ZipSecurityGuards.copyEntryBounded(entry, zis, null, total, limits)
         }
         zis.closeEntry()
         entry = zis.nextEntry
       }
     }
     if (count == 0) {
-      throw IllegalArgumentException("File is not a valid ZIP/APK archive (0 entries)")
+      throw java.util.zip.ZipException("File is not a valid ZIP/APK archive (0 entries)")
     }
+    return ZipScanStats(entryCount = count, totalUncompressedBytes = total)
   }
 
   private fun queryArchiveInfo(pm: PackageManager, apkFile: File): PackageInfo? {
@@ -321,6 +431,7 @@ class PackageInspector(
       PackageManager.GET_ACTIVITIES or
       PackageManager.GET_SERVICES or
       PackageManager.GET_RECEIVERS or
+      PackageManager.GET_PROVIDERS or
       @Suppress("DEPRECATION")
       if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
         PackageManager.GET_SIGNING_CERTIFICATES
@@ -349,7 +460,6 @@ class PackageInspector(
     allApks.filter { it != baseApk }.forEach { split ->
       val splitInfo = queryArchiveInfo(pm, split)
       if (splitInfo == null) {
-        // Only flag if baseApk itself was parseable by PackageManager (avoids false positives on synthetic Robolectric stubs)
         if (basePackageName != null && baseSigSha != "unavailable") {
           mismatches += "${split.name} (unparseable)"
         }
@@ -369,13 +479,20 @@ class PackageInspector(
   private suspend fun persistInspectionReport(report: PackageInspectionReport) {
     val now = System.currentTimeMillis()
     val existing = coreRepository.getApp(report.packageName)
+    val nextState = when {
+      existing?.installState == SandboxInstallState.WORK_PROFILE_INSTALLED.name -> existing.installState
+      report.inspectionVerdict == InspectionVerdict.VALID_VERIFIED ||
+        report.inspectionVerdict == InspectionVerdict.VALID_NEEDS_REVIEW ->
+        SandboxInstallState.INSPECTED.name
+      else -> SandboxInstallState.STAGED.name
+    }
     val entity = SandboxAppEntity(
       packageName = report.packageName,
       displayName = report.displayName,
       versionName = report.versionName,
       versionCode = report.versionCode,
       packageFormat = report.format.name,
-      installState = existing?.installState ?: SandboxInstallState.STAGED.name,
+      installState = nextState,
       isCloned = existing?.isCloned ?: false,
       sha256Signature = report.signingSha256,
       signerSubject = report.signerSubject,
@@ -408,28 +525,32 @@ class PackageInspector(
       JSONObject().apply {
         put("packageName", report.packageName)
         put("format", report.format.name)
+        put("verdict", report.inspectionVerdict.name)
+        put("archiveEntryCount", report.archiveEntryCount)
+        put("archiveEntryLimit", report.archiveEntryLimit)
         put("archiveSha256", report.archiveSha256)
         put("signingSha256", report.signingSha256)
         put("signatureStatus", report.signatureStatus.name)
         put("riskScore", report.riskScore)
         put("splitCount", report.splitApks.size)
+        put("rejectionReason", report.rejectionReason ?: "")
         put("disclaimer", report.disclaimer)
       }.toString(2),
     )
 
     storageManager.appendAuditLogLine(
-      "PACKAGE_INSPECTED pkg=${report.packageName} format=${report.format.name} sig=${report.signatureStatus.name} risk=${report.riskScore}",
+      "PACKAGE_INSPECTED pkg=${report.packageName} format=${report.format.name} verdict=${report.inspectionVerdict.name} sig=${report.signatureStatus.name} entries=${report.archiveEntryCount} risk=${report.riskScore}",
     )
     coreRepository.logSecurityEvent(
       category = SecurityCategory.IMPORT,
-      severity = when (report.signatureStatus) {
-        SignatureTrustStatus.VERIFIED_SIGNER -> SecuritySeverity.INFO
-        SignatureTrustStatus.MISMATCHED_SPLIT_SIGNATURES, SignatureTrustStatus.TAMPERED -> SecuritySeverity.CRITICAL
-        SignatureTrustStatus.UNSIGNED_OR_INVALID -> SecuritySeverity.WARNING
+      severity = when (report.inspectionVerdict) {
+        InspectionVerdict.VALID_VERIFIED -> SecuritySeverity.INFO
+        InspectionVerdict.VALID_NEEDS_REVIEW, InspectionVerdict.UNSIGNED_OR_INVALID_SIGNATURE, InspectionVerdict.SECURITY_LIMIT_EXCEEDED -> SecuritySeverity.WARNING
+        InspectionVerdict.SPLIT_SIGNATURE_MISMATCH, InspectionVerdict.CORRUPTED_OR_TAMPERED -> SecuritySeverity.CRITICAL
       },
       packageName = report.packageName,
-      title = "Staged & inspected ${report.displayName}",
-      detail = "${report.format.label} (${report.splitApks.size} APK part(s)) staged in Vault. Signature: ${report.signatureStatus.label}.",
+      title = "Inspected ${report.displayName}: ${report.inspectionVerdict.label}",
+      detail = "${report.format.label} (${report.splitApks.size} APK part(s), ${report.archiveEntryCount} entries). Signature: ${report.signatureStatus.label}. Risk: ${report.riskScore}/100.",
     )
   }
 
@@ -469,5 +590,18 @@ class PackageInspector(
     }.getOrDefault("X.509 Certificate")
 
     return Triple(sha256, subject, SignatureTrustStatus.VERIFIED_SIGNER)
+  }
+
+  private fun computeFileSha256(file: File): String {
+    val md = java.security.MessageDigest.getInstance("SHA-256")
+    val buf = ByteArray(16 * 1024)
+    FileInputStream(file).use { fis ->
+      while (true) {
+        val read = fis.read(buf)
+        if (read <= 0) break
+        md.update(buf, 0, read)
+      }
+    }
+    return md.digest().joinToString("") { "%02x".format(it) }
   }
 }

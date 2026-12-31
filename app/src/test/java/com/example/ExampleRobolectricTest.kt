@@ -8,7 +8,6 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
-import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToNode
 import androidx.test.core.app.ApplicationProvider
 import com.example.ui.HorusSandboxRoot
@@ -45,20 +44,37 @@ class ExampleRobolectricTest {
       }
     }
     composeTestRule.waitForIdle()
-    composeTestRule.onNodeWithTag("home_dashboard_screen").assertIsDisplayed()
+    composeTestRule.onNodeWithTag("horus_home_dashboard").assertIsDisplayed()
 
-    composeTestRule.onNodeWithTag("bottom_nav_install_center").performClick()
+    // Navigate to Install Center directly via Home primary action
+    composeTestRule.onNodeWithTag("horus_home_dashboard")
+      .performScrollToNode(hasTestTag("home_action_inspect_apk"))
+    composeTestRule.onNodeWithTag("home_action_inspect_apk").performClick()
     composeTestRule.waitForIdle()
     composeTestRule.onNodeWithTag("install_center_screen").assertIsDisplayed()
 
-    composeTestRule.onNodeWithTag("bottom_nav_virtual_environment").performClick()
+    composeTestRule.onNodeWithTag("subscreen_back_btn").performClick()
+    composeTestRule.waitForIdle()
+
+    // Navigate to Virtual Environment via Tools Hub
+    composeTestRule.onNodeWithTag("nav_tab_tab_tools").performClick()
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithTag("horus_tools_hub_screen")
+      .performScrollToNode(hasTestTag("tools_item_virtual_env"))
+    composeTestRule.onNodeWithTag("tools_item_virtual_env").performClick()
     composeTestRule.waitForIdle()
     composeTestRule.onNodeWithTag("virtual_environment_screen").assertIsDisplayed()
     composeTestRule.onNodeWithTag("virtual_environment_screen")
       .performScrollToNode(hasText("Uneliminable Managed Profile Boundaries"))
     composeTestRule.onNodeWithText("Uneliminable Managed Profile Boundaries").assertIsDisplayed()
 
-    composeTestRule.onNodeWithTag("bottom_nav_security_center").performClick()
+    composeTestRule.onNodeWithTag("subscreen_back_btn").performClick()
+    composeTestRule.waitForIdle()
+
+    // Navigate to Security Center via Tools Hub
+    composeTestRule.onNodeWithTag("horus_tools_hub_screen")
+      .performScrollToNode(hasTestTag("tools_item_security"))
+    composeTestRule.onNodeWithTag("tools_item_security").performClick()
     composeTestRule.waitForIdle()
     composeTestRule.onNodeWithTag("security_center_screen").assertIsDisplayed()
   }
@@ -75,9 +91,12 @@ class ExampleRobolectricTest {
     }
     composeTestRule.waitForIdle()
 
-    composeTestRule.onNodeWithTag("top_bar_drawer_btn").performClick()
+    // Open Settings via Tools Hub
+    composeTestRule.onNodeWithTag("nav_tab_tab_tools").performClick()
     composeTestRule.waitForIdle()
-    composeTestRule.onNodeWithTag("drawer_item_settings").performScrollTo().performClick()
+    composeTestRule.onNodeWithTag("horus_tools_hub_screen")
+      .performScrollToNode(hasTestTag("tools_item_settings"))
+    composeTestRule.onNodeWithTag("tools_item_settings").performClick()
     composeTestRule.waitForIdle()
     composeTestRule.onNodeWithTag("settings_screen").assertIsDisplayed()
     composeTestRule.onNodeWithTag("settings_screen")
@@ -87,11 +106,17 @@ class ExampleRobolectricTest {
       .performScrollToNode(hasTestTag("settings_cross_share_switch"))
     composeTestRule.onNodeWithTag("settings_cross_share_switch").assertIsDisplayed()
 
-    composeTestRule.onNodeWithTag("top_bar_back_btn").performClick()
+    composeTestRule.onNodeWithTag("subscreen_back_btn").performClick()
     composeTestRule.waitForIdle()
-    composeTestRule.onNodeWithTag("top_bar_drawer_btn").performClick()
+
+    // Open Google Services via Tools Hub -> Advanced section
+    composeTestRule.onNodeWithTag("horus_tools_hub_screen")
+      .performScrollToNode(hasTestTag("tools_advanced_toggle"))
+    composeTestRule.onNodeWithTag("tools_advanced_toggle").performClick()
     composeTestRule.waitForIdle()
-    composeTestRule.onNodeWithTag("drawer_item_google_services").performScrollTo().performClick()
+    composeTestRule.onNodeWithTag("horus_tools_hub_screen")
+      .performScrollToNode(hasTestTag("tools_item_gms"))
+    composeTestRule.onNodeWithTag("tools_item_gms").performClick()
     composeTestRule.waitForIdle()
     composeTestRule.onNodeWithTag("google_services_screen").assertIsDisplayed()
     composeTestRule.onNodeWithTag("google_services_screen")

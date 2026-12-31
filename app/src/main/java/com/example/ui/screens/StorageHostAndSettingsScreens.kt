@@ -1,8 +1,10 @@
 package com.example.ui.screens
 
+import android.content.Intent
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -10,16 +12,16 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AdminPanelSettings
 import androidx.compose.material.icons.filled.Apps
 import androidx.compose.material.icons.filled.Backup
 import androidx.compose.material.icons.filled.ContentCopy
@@ -30,6 +32,7 @@ import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Launch
 import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Restore
 import androidx.compose.material.icons.filled.UploadFile
 import androidx.compose.material3.Button
@@ -37,11 +40,11 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -56,12 +59,10 @@ import androidx.compose.ui.unit.dp
 import com.example.core.db.BackupRecordEntity
 import com.example.sandboxprofile.CloneInstallState
 import com.example.sandboxprofile.HostAppCategory
+import com.example.sandboxprofile.ProfileCapabilityState
 import com.example.storage.HostAccessResult
 import com.example.storage.VaultFileEntry
 import com.example.storage.VaultZone
-import com.example.ui.theme.HorusAmber
-import com.example.ui.theme.HorusCyan
-import com.example.ui.theme.HorusEmerald
 import com.example.ui.HorusUiState
 import com.example.ui.components.HorusBadgedAppIcon
 import com.example.ui.components.HorusEmptyState
@@ -72,7 +73,11 @@ import com.example.ui.components.HorusStatusBadge
 import com.example.ui.components.HorusTone
 import com.example.ui.components.formatBytes
 import com.example.ui.components.formatTimestamp
+import com.example.ui.theme.HorusAmber
 import com.example.ui.theme.HorusCrimson
+import com.example.ui.theme.HorusCyan
+import com.example.ui.theme.HorusEmerald
+import com.example.ui.theme.HorusObsidian
 
 @Composable
 fun FileManagerScreen(
@@ -93,6 +98,24 @@ fun FileManagerScreen(
     contract = ActivityResultContracts.OpenDocument(),
   ) { uri ->
     if (uri != null) onCopyHostDoc(uri)
+  }
+
+  var pendingWipeFile by androidx.compose.runtime.remember {
+    androidx.compose.runtime.mutableStateOf<VaultFileEntry?>(null)
+  }
+
+  pendingWipeFile?.let { target ->
+    com.example.ui.components.HorusConfirmDialog(
+      title = "تأكيد الحذف النهائي",
+      message = "هل تريد مسح الملف «${target.name}» من خزنة HORUS نهائيًا؟ لا يمكن التراجع عن هذه العملية.",
+      confirmLabel = "مسح نهائي",
+      isDestructive = true,
+      onConfirm = {
+        onSecureWipeFile(target)
+        pendingWipeFile = null
+      },
+      onDismiss = { pendingWipeFile = null },
+    )
   }
 
   val totalBytes = state.vaultZones.sumOf { it.totalBytes }
@@ -170,7 +193,7 @@ fun FileManagerScreen(
               )
             }
             IconButton(
-              onClick = { onSecureWipeFile(entry) },
+              onClick = { pendingWipeFile = entry },
               modifier = Modifier.testTag("wipe_file_${entry.name}"),
             ) {
               Icon(Icons.Filled.DeleteForever, contentDescription = "Securely wipe ${entry.name}", tint = HorusCrimson)
@@ -264,9 +287,23 @@ fun HostApplicationsScreen(
   onLaunchHostApp: (String) -> Unit,
   onCloneHostApp: (String) -> Unit = {},
   onLaunchWorkProfileApp: (String) -> Unit = {},
+  canLaunchWorkProvisioning: Boolean = false,
+  buildWorkProvisioningIntent: () -> Intent? = { null },
+  onRefreshTelemetry: () -> Unit = {},
   modifier: Modifier = Modifier,
 ) {
   var selectedCategory by remember { mutableStateOf<HostAppCategory?>(null) }
+  var provisionLaunchError by remember { mutableStateOf<String?>(null) }
+  val provisionLauncher = rememberLauncherForActivityResult(
+    contract = ActivityResultContracts.StartActivityForResult(),
+  ) {
+    onRefreshTelemetry()
+  }
+
+  val wpStatus = state.workProfileStatus
+  val isProfileReady = wpStatus?.capabilityState == ProfileCapabilityState.PROFILE_OWNER_ACTIVE &&
+    wpStatus.isRunningInsideManagedProfile
+
   val filteredApps = remember(state.hostApps, selectedCategory) {
     val cat = selectedCategory
     if (cat == null) state.hostApps else state.hostApps.filter { it.category == cat }
@@ -284,6 +321,109 @@ fun HostApplicationsScreen(
         title = "Host Applications (تطبيقات الهاتف)",
         subtitle = "اكتشاف تطبيقات الهاتف ونسخها/تثبيتها بأمان داخل HORUS Work Profile مع الحفاظ التام على التطبيقات الأصلية",
       )
+    }
+
+    if (!isProfileReady) {
+      item {
+        HorusPanel(
+          borderColor = HorusAmber.copy(alpha = 0.65f),
+          modifier = Modifier.testTag("host_work_profile_required_card"),
+        ) {
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+          ) {
+            Row(
+              horizontalArrangement = Arrangement.spacedBy(8.dp),
+              verticalAlignment = Alignment.CenterVertically,
+              modifier = Modifier.weight(1f),
+            ) {
+              Icon(Icons.Filled.AdminPanelSettings, contentDescription = null, tint = HorusAmber)
+              Text("بيئة Work Profile غير جاهزة للنسخ", style = MaterialTheme.typography.titleMedium)
+            }
+            HorusStatusBadge(
+              label = wpStatus?.capabilityState?.name ?: "CHECKING",
+              tone = if (wpStatus?.capabilityState == ProfileCapabilityState.UNSUPPORTED_BY_DEVICE) {
+                HorusTone.CRIMSON
+              } else {
+                HorusTone.AMBER
+              },
+            )
+          }
+          Spacer(Modifier.height(6.dp))
+          Text(
+            text = when (wpStatus?.capabilityState) {
+              ProfileCapabilityState.PROFILE_OWNER_ACTIVE ->
+                "التطبيق يعمل بصلاحية Profile Owner ولكن هذه النسخة لا تعمل داخل المستخدم المُدار (Managed Profile). افتح نسخة HORUS داخل ملف العمل لتثبيت التطبيقات داخل العزل."
+              ProfileCapabilityState.UNSUPPORTED_BY_DEVICE ->
+                "هذا الجهاز لا يدعم Managed Work Profile (FEATURE_MANAGED_USERS غير متوفرة). يمكنك فتح التطبيقات على الهاتف أو استعراض ملفاتها فقط."
+              else ->
+                "HORUS Work Profile غير مفعلة بصلاحية Profile Owner على هذا الجهاز.\n" +
+                  "يمنع نظام Android أي تطبيق عادي من منح نفسه صلاحية Profile Owner تلقائيًا.\n\n" +
+                  "خطوات التفعيل الصحيحة:\n" +
+                  "1. اضغط على زر «تفعيل Work Profile» أدناه لبدء معالج Android الرسمي.\n" +
+                  "2. أكمل إنشاء ملف العمل (Work Profile) على الجهاز.\n" +
+                  "3. افتح نسخة HORUS داخل ملف العمل ثم اضغط «تحديث الحالة»."
+            },
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+          )
+          provisionLaunchError?.let { err ->
+            Spacer(Modifier.height(6.dp))
+            Surface(
+              shape = RoundedCornerShape(8.dp),
+              color = HorusCrimson.copy(alpha = 0.14f),
+              border = BorderStroke(1.dp, HorusCrimson.copy(alpha = 0.45f)),
+              modifier = Modifier.fillMaxWidth(),
+            ) {
+              Text(
+                text = err,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.error,
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+              )
+            }
+          }
+          Spacer(Modifier.height(10.dp))
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+          ) {
+            Button(
+              onClick = {
+                val intent = buildWorkProvisioningIntent()
+                if (intent != null) {
+                  provisionLaunchError = null
+                  runCatching { provisionLauncher.launch(intent) }
+                    .onFailure {
+                      provisionLaunchError = "تعذر فتح معالج Work Profile على هذا الجهاز: ${it.message ?: "غير مدعوم"}"
+                    }
+                } else {
+                  provisionLaunchError = "لا يمكن بدء معالج ACTION_PROVISION_MANAGED_PROFILE على هذا الجهاز."
+                }
+              },
+              enabled = canLaunchWorkProvisioning && wpStatus?.isProfileOwner != true,
+              colors = ButtonDefaults.buttonColors(containerColor = HorusAmber, contentColor = HorusObsidian),
+              modifier = Modifier
+                .weight(1f)
+                .testTag("host_provision_work_profile_btn"),
+            ) {
+              Icon(Icons.Filled.AdminPanelSettings, contentDescription = null, modifier = Modifier.size(16.dp))
+              Spacer(Modifier.width(6.dp))
+              Text(if (wpStatus?.isProfileOwner == true) "مفعّل بالفعل" else "تفعيل Work Profile")
+            }
+            OutlinedButton(
+              onClick = onRefreshTelemetry,
+              modifier = Modifier.testTag("host_refresh_profile_btn"),
+            ) {
+              Icon(Icons.Filled.Refresh, contentDescription = "تحديث الحالة", modifier = Modifier.size(16.dp))
+              Spacer(Modifier.width(4.dp))
+              Text("تحديث الحالة")
+            }
+          }
+        }
+      }
     }
 
     item {
@@ -320,6 +460,9 @@ fun HostApplicationsScreen(
       items(filteredApps, key = { it.packageName }) { app ->
         val isVerifiedInWorkProfile = state.isVerifiedInWorkProfile(app.packageName)
         val cloneState = state.cloneStates[app.packageName] ?: CloneInstallState.Idle
+        val isProcessing = app.packageName in state.inFlightPackageOps ||
+          cloneState is CloneInstallState.Extracting ||
+          cloneState is CloneInstallState.Installing
 
         HorusPanel {
           Row(
@@ -382,28 +525,31 @@ fun HostApplicationsScreen(
               cloneState is CloneInstallState.Failed -> {
                 HorusStatusBadge(label = "فشل التثبيت", tone = HorusTone.CRIMSON)
               }
+              !isProfileReady -> {
+                HorusStatusBadge(label = "يتطلب تفعيل", tone = HorusTone.AMBER)
+              }
               else -> Unit
             }
           }
 
           if (cloneState is CloneInstallState.Failed) {
-            Spacer(Modifier.height(6.dp))
+            Spacer(Modifier.height(8.dp))
             Surface(
-              shape = RoundedCornerShape(8.dp),
-              color = HorusCrimson.copy(alpha = 0.12f),
-              border = BorderStroke(1.dp, HorusCrimson.copy(alpha = 0.4f)),
+              shape = RoundedCornerShape(10.dp),
+              color = HorusCrimson.copy(alpha = 0.14f),
+              border = BorderStroke(1.dp, HorusCrimson.copy(alpha = 0.45f)),
               modifier = Modifier.fillMaxWidth(),
             ) {
               Text(
                 text = cloneState.reason,
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.error,
-                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
               )
             }
           }
 
-          Spacer(Modifier.height(8.dp))
+          Spacer(Modifier.height(10.dp))
           Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -432,10 +578,9 @@ fun HostApplicationsScreen(
                 Text("تشغيل في HORUS")
               }
             } else {
-              val isProcessing = cloneState is CloneInstallState.Extracting || cloneState is CloneInstallState.Installing
               Button(
                 onClick = { onCloneHostApp(app.packageName) },
-                enabled = !isProcessing,
+                enabled = isProfileReady && !isProcessing,
                 modifier = Modifier
                   .weight(1f)
                   .testTag("clone_host_${app.packageName}"),
@@ -448,11 +593,19 @@ fun HostApplicationsScreen(
                   )
                   Spacer(Modifier.width(6.dp))
                 } else {
-                  Icon(Icons.Filled.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                  Icon(
+                    if (isProfileReady) Icons.Filled.ContentCopy else Icons.Filled.Lock,
+                    contentDescription = null,
+                    modifier = Modifier.size(16.dp),
+                  )
                   Spacer(Modifier.width(6.dp))
                 }
                 Text(
-                  if (cloneState is CloneInstallState.Failed) "إعادة المحاولة" else "نسخ إلى HORUS",
+                  when {
+                    !isProfileReady -> "يتطلب Work Profile"
+                    cloneState is CloneInstallState.Failed -> "إعادة المحاولة"
+                    else -> "نسخ إلى HORUS"
+                  },
                 )
               }
             }

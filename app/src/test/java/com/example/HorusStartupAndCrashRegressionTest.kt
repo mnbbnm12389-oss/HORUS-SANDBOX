@@ -193,6 +193,9 @@ class HorusStartupAndCrashRegressionTest {
         }
       }
       composeTestRule.waitForIdle()
+      composeTestRule.onNodeWithTag("horus_home_dashboard").assertIsDisplayed()
+      composeTestRule.onNodeWithTag("nav_tab_tab_desktop").performClick()
+      composeTestRule.waitForIdle()
       composeTestRule.onNodeWithTag("horus_virtual_desktop").assertIsDisplayed()
     }
   }

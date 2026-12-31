@@ -145,12 +145,16 @@ class WorkProfileSecurityBoundaryTest {
     assertFalse(manager.verifyInstalledInWorkProfile("com.nonexistent.staged"))
     assertTrue(manager.listVerifiedWorkProfilePackages(listOf("com.nonexistent.staged")).isEmpty())
 
-    // Activate Profile Owner: only actually installed packages inside Work Profile verify true; arbitrary ones remain false
+    // Activate Profile Owner: when NOT running inside a managed profile, personal user 0 packages must NOT verify true
     val dpm = context.getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager
     val shadowDpm = Shadows.shadowOf(dpm)
     shadowDpm.setActiveAdmin(manager.adminComponent)
     shadowDpm.setProfileOwner(manager.adminComponent)
+    assertFalse(manager.verifyInstalledInWorkProfile(context.packageName))
 
+    // Inside a genuine managed profile: only actually installed packages verify true; arbitrary/staged ones remain false
+    val userManager = context.getSystemService(Context.USER_SERVICE) as android.os.UserManager
+    Shadows.shadowOf(userManager).setManagedProfile(true)
     assertFalse(manager.verifyInstalledInWorkProfile("com.staged.only.not.installed"))
     assertTrue(manager.verifyInstalledInWorkProfile(context.packageName))
   }

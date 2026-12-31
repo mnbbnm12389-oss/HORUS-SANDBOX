@@ -8,12 +8,15 @@ import com.example.core.diagnostics.HorusStartupDiagnostics
 import com.example.core.prefs.HorusPreferencesRepository
 import com.example.core.repo.HorusCoreRepository
 import com.example.packageengine.PackageInspector
+import com.example.sandboxprofile.HorusCloneEngine
+import com.example.sandboxprofile.HorusRuntimeBackendResolver
 import com.example.sandboxprofile.HostAppIntegrationManager
 import com.example.sandboxprofile.WorkProfileManager
 import com.example.sandboxprofile.desktop.HorusWindowManager
 import com.example.security.GmsDiagnosticManager
 import com.example.security.SecurityCenterAuditor
 import com.example.security.VirtualRootManager
+import com.example.storage.CloneEnvironmentStorage
 import com.example.storage.HorusStorageManager
 
 class HorusContainer(context: Context) {
@@ -28,6 +31,10 @@ class HorusContainer(context: Context) {
     coreRepository = coreRepository,
     keystoreCipher = keystoreCipher,
   )
+  val cloneEnvironmentStorage: CloneEnvironmentStorage = CloneEnvironmentStorage(
+    storageManager = storageManager,
+    keystoreCipher = keystoreCipher,
+  )
   val packageInspector: PackageInspector = PackageInspector(
     context = appContext,
     storageManager = storageManager,
@@ -37,6 +44,16 @@ class HorusContainer(context: Context) {
     context = appContext,
     coreRepository = coreRepository,
     preferences = preferencesRepository,
+  )
+  val runtimeBackendResolver: HorusRuntimeBackendResolver = HorusRuntimeBackendResolver(
+    workProfileManager = workProfileManager,
+  )
+  val cloneEngine: HorusCloneEngine = HorusCloneEngine(
+    context = appContext,
+    storageManager = storageManager,
+    cloneStorage = cloneEnvironmentStorage,
+    coreRepository = coreRepository,
+    workProfileManager = workProfileManager,
   )
   val windowManager: HorusWindowManager = HorusWindowManager(
     nativeFreeformSupported = workProfileManager.isFreeformWindowingSupported(),

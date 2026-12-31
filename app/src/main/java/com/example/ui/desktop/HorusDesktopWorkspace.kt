@@ -249,6 +249,7 @@ fun HorusDesktopWorkspace(
   onLaunchHostApp: (String) -> Unit,
   onCloneHostApp: (String) -> Unit = {},
   onLaunchWorkProfileApp: (String) -> Unit = {},
+  onReinspectLatest: () -> Unit = {},
   onToggleRequireSignature: (Boolean) -> Unit,
   onToggleAutoAudit: (Boolean) -> Unit,
   onToggleCrossShare: (Boolean) -> Unit,
@@ -257,6 +258,10 @@ fun HorusDesktopWorkspace(
   onRestoreBackup: (BackupRecordEntity) -> Unit,
   onExportBackup: (BackupRecordEntity, Uri) -> Unit,
   onDeleteBackup: (BackupRecordEntity) -> Unit,
+  onCloneInspectedPackage: (com.example.packageengine.PackageInspectionReport) -> Unit = {},
+  onOpenCloneContainer: (String) -> Unit = {},
+  onBackupClone: (String) -> Unit = {},
+  onClearCloneCache: (String) -> Unit = {},
   modifier: Modifier = Modifier,
 ) {
   val desktopState = state.desktopState
@@ -430,6 +435,7 @@ fun HorusDesktopWorkspace(
             onLaunchHostApp = onLaunchHostApp,
             onCloneHostApp = onCloneHostApp,
             onLaunchWorkProfileApp = onLaunchWorkProfileApp,
+            onReinspectLatest = onReinspectLatest,
             onToggleRequireSignature = onToggleRequireSignature,
             onToggleAutoAudit = onToggleAutoAudit,
             onToggleCrossShare = onToggleCrossShare,
@@ -438,6 +444,10 @@ fun HorusDesktopWorkspace(
             onRestoreBackup = onRestoreBackup,
             onExportBackup = onExportBackup,
             onDeleteBackup = onDeleteBackup,
+            onCloneInspectedPackage = onCloneInspectedPackage,
+            onOpenCloneContainer = onOpenCloneContainer,
+            onBackupClone = onBackupClone,
+            onClearCloneCache = onClearCloneCache,
           )
         }
       }
@@ -727,6 +737,7 @@ private fun WindowBodyRouter(
   onLaunchHostApp: (String) -> Unit,
   onCloneHostApp: (String) -> Unit,
   onLaunchWorkProfileApp: (String) -> Unit,
+  onReinspectLatest: () -> Unit,
   onToggleRequireSignature: (Boolean) -> Unit,
   onToggleAutoAudit: (Boolean) -> Unit,
   onToggleCrossShare: (Boolean) -> Unit,
@@ -735,6 +746,10 @@ private fun WindowBodyRouter(
   onRestoreBackup: (BackupRecordEntity) -> Unit,
   onExportBackup: (BackupRecordEntity, Uri) -> Unit,
   onDeleteBackup: (BackupRecordEntity) -> Unit,
+  onCloneInspectedPackage: (com.example.packageengine.PackageInspectionReport) -> Unit,
+  onOpenCloneContainer: (String) -> Unit,
+  onBackupClone: (String) -> Unit,
+  onClearCloneCache: (String) -> Unit,
 ) {
   when (window.appId) {
     DesktopToolIds.RUNNING_APPS -> {
@@ -781,12 +796,19 @@ private fun WindowBodyRouter(
             state = state,
             onPickPackageUri = onImportPackageUri,
             onInstallToProfile = onInstallToProfile,
+            onReinspectLatest = onReinspectLatest,
+            onCloneInspectedPackage = onCloneInspectedPackage,
+            onOpenCloneContainer = onOpenCloneContainer,
           )
           HorusScreen.CLONE_MANAGER -> CloneManagerScreen(
             state = state,
             onToggleClone = onToggleClone,
             onLaunchSandboxed = onLaunchSandboxedApp,
             onNavigateEnvironment = { onOpenConsole(HorusScreen.VIRTUAL_ENVIRONMENT, false) },
+            onOpenCloneContainer = onOpenCloneContainer,
+            onBackupClone = onBackupClone,
+            onClearCloneCache = onClearCloneCache,
+            onDeleteClone = onSecureDeleteApp,
           )
           HorusScreen.VIRTUAL_ENVIRONMENT -> VirtualEnvironmentScreen(
             state = state,
@@ -823,6 +845,9 @@ private fun WindowBodyRouter(
             onLaunchHostApp = onLaunchHostApp,
             onCloneHostApp = onCloneHostApp,
             onLaunchWorkProfileApp = onLaunchWorkProfileApp,
+            canLaunchWorkProvisioning = canLaunchWorkProvisioning,
+            buildWorkProvisioningIntent = buildWorkProvisioningIntent,
+            onRefreshTelemetry = onRefreshTelemetry,
           )
           HorusScreen.SETTINGS -> SettingsScreen(
             state = state,
@@ -852,6 +877,9 @@ private fun WindowBodyRouter(
           onDeployToWorkProfile = onInstallToProfile,
           onOpenNewInstance = { app -> onOpenAppCompanion(app, true) },
           onOpenSecurityCenter = { onOpenConsole(HorusScreen.SECURITY_CENTER, false) },
+          canLaunchWorkProvisioning = canLaunchWorkProvisioning,
+          buildWorkProvisioningIntent = buildWorkProvisioningIntent,
+          onOpenVirtualEnvironment = { onOpenConsole(HorusScreen.VIRTUAL_ENVIRONMENT, false) },
         )
       }
     }

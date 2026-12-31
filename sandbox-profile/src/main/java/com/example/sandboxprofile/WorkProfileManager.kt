@@ -39,6 +39,7 @@ data class WorkProfileStatus(
   val crossProfilePasteBlocked: Boolean,
   val shareIntoProfileBlocked: Boolean,
   val summary: String,
+  val isRunningInsideManagedProfile: Boolean = false,
 )
 
 sealed interface IsolatedInstallOutcome {
@@ -117,6 +118,7 @@ class WorkProfileManager(
       crossProfilePasteBlocked = pasteBlocked,
       shareIntoProfileBlocked = shareBlocked,
       summary = summary,
+      isRunningInsideManagedProfile = isRunningInsideManagedProfile(),
     )
   }
 

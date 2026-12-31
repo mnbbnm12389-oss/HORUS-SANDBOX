@@ -28,9 +28,10 @@ enum class AppLifecycleState {
 
 enum class AppProcessState(val label: String) {
   IN_PROCESS_COMPOSE("In-Process Horus Compose Surface"),
+  WORK_PROFILE_LAUNCH_DISPATCHED("Launch Requested (OS Work Profile Task)"),
   WORK_PROFILE_TASK_ACTIVE("External Managed Work Profile Task"),
-  WORK_PROFILE_COMPANION("Work Profile Companion (Staged / Ready)"),
-  STAGED_IN_VAULT("Staged Only (Not Running)"),
+  WORK_PROFILE_COMPANION("Installed & Launchable (Work Profile)"),
+  STAGED_IN_VAULT("Saved in Vault Only (Not Installed)"),
 }
 
 enum class WindowPresentationKind(val label: String) {

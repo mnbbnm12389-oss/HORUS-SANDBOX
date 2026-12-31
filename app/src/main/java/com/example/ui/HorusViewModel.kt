@@ -16,6 +16,8 @@ import com.example.core.diagnostics.HorusStartupDiagnostics
 import com.example.core.diagnostics.StartupWarningItem
 import com.example.core.model.AppDisplayPreference
 import com.example.core.model.AppProcessState
+import com.example.core.model.CloneRecordSummary
+import com.example.core.model.CloneWorkflowStage
 import com.example.core.model.DesktopOrientationPreference
 import com.example.core.model.SandboxInstallState
 import com.example.core.model.SandboxSettingsState
@@ -24,8 +26,10 @@ import com.example.core.model.SecuritySeverity
 import com.example.core.model.VirtualDisplayProfileState
 import com.example.core.model.VirtualRootPolicy
 import com.example.core.model.WindowPresentationKind
+import com.example.HorusCloneContainerActivity
 import com.example.packageengine.PackageInspectionReport
 import com.example.sandboxprofile.CloneInstallState
+import com.example.sandboxprofile.CloneProgressEvent
 import com.example.sandboxprofile.HostAppInfo
 import com.example.sandboxprofile.IsolatedInstallOutcome
 import com.example.sandboxprofile.ProfileCapabilityState
@@ -39,6 +43,7 @@ import com.example.storage.VaultFileEntry
 import com.example.storage.VaultZone
 import com.example.storage.VaultZoneUsage
 import com.example.ui.components.HorusAppIconResolver
+import com.example.ui.components.RecentCloneSession
 import com.example.ui.desktop.DesktopToolIds
 import com.example.ui.navigation.HorusScreen
 import java.io.File
@@ -80,8 +85,21 @@ data class HorusUiState(
   val verifiedWorkProfilePackages: Set<String> = emptySet(),
   val appIcons: Map<String, ImageBitmap> = emptyMap(),
   val cloneStates: Map<String, CloneInstallState> = emptyMap(),
+  val cloneProgress: Map<String, CloneProgressEvent> = emptyMap(),
+  val cloneSummaries: Map<String, CloneRecordSummary> = emptyMap(),
+  val inFlightPackageOps: Set<String> = emptySet(),
+  val canReinspectLatest: Boolean = false,
+  val activeCloneSession: RecentCloneSession? = null,
+  val recentCloneSessions: List<RecentCloneSession> = emptyList(),
+  val lastRuntimeError: String? = null,
 ) {
   fun isVerifiedInWorkProfile(packageName: String): Boolean = packageName in verifiedWorkProfilePackages
+  fun isCloneExecutable(packageName: String): Boolean =
+    packageName in verifiedWorkProfilePackages || cloneSummaries[packageName]?.canLaunchRealApp == true
+  fun isCloneEnvironmentReady(packageName: String): Boolean =
+    cloneSummaries[packageName]?.let {
+      it.environmentCreated && (it.stage == CloneWorkflowStage.READY || it.stage == CloneWorkflowStage.STAGED_ONLY)
+    } == true
 }
 
 class HorusViewModel(
@@ -107,6 +125,14 @@ class HorusViewModel(
   private val _verifiedWorkProfilePackages = MutableStateFlow<Set<String>>(emptySet())
   private val _appIcons = MutableStateFlow<Map<String, ImageBitmap>>(emptyMap())
   private val _cloneStates = MutableStateFlow<Map<String, CloneInstallState>>(emptyMap())
+  private val _cloneProgress = MutableStateFlow<Map<String, CloneProgressEvent>>(emptyMap())
+  private val _cloneSummaries = MutableStateFlow<Map<String, CloneRecordSummary>>(emptyMap())
+  private val _inFlightPackageOps = MutableStateFlow<Set<String>>(emptySet())
+  private val _canReinspectLatest = MutableStateFlow(false)
+  private val _activeCloneSession = MutableStateFlow<RecentCloneSession?>(null)
+  private val _recentCloneSessions = MutableStateFlow<List<RecentCloneSession>>(emptyList())
+  private val _lastRuntimeError = MutableStateFlow<String?>(null)
+  private var lastInspectedArchiveFile: File? = null
 
   private val _messages = MutableSharedFlow<String>(extraBufferCapacity = 8)
   val messages: SharedFlow<String> = _messages.asSharedFlow()
@@ -145,6 +171,8 @@ class HorusViewModel(
     _lastVirtualSuDecision,
     _startupWarnings,
     _cloneStates,
+    _inFlightPackageOps,
+    _canReinspectLatest,
   ) { arr ->
     @Suppress("UNCHECKED_CAST")
     DiagnosticsPart(
@@ -156,6 +184,8 @@ class HorusViewModel(
       lastSu = arr[5] as VirtualSuDecision?,
       startupWarnings = arr[6] as List<StartupWarningItem>,
       cloneStates = arr[7] as Map<String, CloneInstallState>,
+      inFlightPackageOps = arr[8] as Set<String>,
+      canReinspectLatest = arr[9] as Boolean,
     )
   }
 
@@ -167,8 +197,18 @@ class HorusViewModel(
     windowManager.state,
     _verifiedWorkProfilePackages,
     _appIcons,
-  ) { displayProfile, desktopState, verifiedPkgs, icons ->
-    DesktopIdentityPart(displayProfile, desktopState, verifiedPkgs, icons)
+    _cloneProgress,
+    _cloneSummaries,
+  ) { arr ->
+    @Suppress("UNCHECKED_CAST")
+    DesktopIdentityPart(
+      displayProfile = arr[0] as VirtualDisplayProfileState,
+      desktopState = arr[1] as DesktopWorkspaceState,
+      verifiedWorkProfilePackages = arr[2] as Set<String>,
+      appIcons = arr[3] as Map<String, ImageBitmap>,
+      cloneProgress = arr[4] as Map<String, CloneProgressEvent>,
+      cloneSummaries = arr[5] as Map<String, CloneRecordSummary>,
+    )
   }
 
   private val coreDataFlow = combine(
@@ -208,12 +248,21 @@ class HorusViewModel(
     )
   }
 
+  private val controlBarFlow = combine(
+    _activeCloneSession,
+    _recentCloneSessions,
+    _lastRuntimeError,
+  ) { active, recent, err ->
+    Triple(active, recent, err)
+  }
+
   val uiState: StateFlow<HorusUiState> = combine(
     coreDataFlow,
     runtimePartFlow,
     diagnosticsPartFlow,
     desktopPartFlow,
-  ) { core, rt, diag, desktopIdentity ->
+    controlBarFlow,
+  ) { core, rt, diag, desktopIdentity, controlBar ->
     HorusUiState(
       settings = core.settings,
       displayProfile = desktopIdentity.displayProfile,
@@ -238,6 +287,13 @@ class HorusViewModel(
       verifiedWorkProfilePackages = desktopIdentity.verifiedWorkProfilePackages,
       appIcons = desktopIdentity.appIcons,
       cloneStates = diag.cloneStates,
+      cloneProgress = desktopIdentity.cloneProgress,
+      cloneSummaries = desktopIdentity.cloneSummaries,
+      inFlightPackageOps = diag.inFlightPackageOps,
+      canReinspectLatest = diag.canReinspectLatest,
+      activeCloneSession = controlBar.first,
+      recentCloneSessions = controlBar.second,
+      lastRuntimeError = controlBar.third,
     )
   }.catch { err ->
     HorusStartupDiagnostics.recordSubsystemFailure(container.appContext, "UiStateCombine", err)
@@ -342,11 +398,24 @@ class HorusViewModel(
           if (isVerified && app.installState != SandboxInstallState.WORK_PROFILE_INSTALLED.name) {
             container.coreRepository.updateInstallState(app.packageName, SandboxInstallState.WORK_PROFILE_INSTALLED.name)
           } else if (!isVerified && app.installState == SandboxInstallState.WORK_PROFILE_INSTALLED.name) {
+            // Only downgrade WORK_PROFILE_INSTALLED when no longer verified in Work Profile; never overwrite INSPECTED
             container.coreRepository.updateInstallState(app.packageName, SandboxInstallState.STAGED.name)
           }
         }
         verified
       }?.also { _verifiedWorkProfilePackages.value = it } ?: _verifiedWorkProfilePackages.value
+
+      runIsolated("CloneEnvironments") {
+        val dbApps = container.coreRepository.getAppsSnapshot()
+        val summaries = LinkedHashMap<String, CloneRecordSummary>()
+        dbApps.forEach { app ->
+          val isWp = app.packageName in verifiedSet
+          container.cloneEngine.readCloneSummary(app.packageName, verifiedInWorkProfile = isWp)?.let { summary ->
+            summaries[app.packageName] = summary
+          }
+        }
+        summaries.toMap()
+      }?.let { _cloneSummaries.value = it }
 
       runIsolated("AppIcons") {
         val dbApps = container.coreRepository.getAppsSnapshot()
@@ -499,18 +568,40 @@ class HorusViewModel(
 
   fun launchWorkProfileFromDesktopWindow(packageName: String, windowId: String, density: Float) {
     viewModelScope.launch {
+      val win = windowManager.state.value.windows.firstOrNull { it.windowId == windowId }
+      val verified = withContext(Dispatchers.IO) {
+        container.workProfileManager.verifyInstalledInWorkProfile(packageName)
+      }
+      if (!verified) {
+        val msg = "$packageName غير مثبت فعليًا داخل HORUS Work Profile؛ لا يمكن تشغيله قبل التثبيت."
+        if (win != null) {
+          windowManager.updateInstanceProcessState(
+            instanceId = win.instanceId,
+            processState = AppProcessState.STAGED_IN_VAULT,
+            statusNote = msg,
+          )
+        }
+        windowManager.pushNotification(
+          title = "Work Profile Launch Blocked",
+          message = msg,
+          severity = SecuritySeverity.WARNING,
+        )
+        _messages.tryEmit(msg)
+        return@launch
+      }
+
       val boundsPx = windowManager.computeLaunchBoundsPx(windowId, density)
       val res = container.workProfileManager.launchIsolatedPackageWithOptions(packageName, boundsPx)
-      val win = windowManager.state.value.windows.firstOrNull { it.windowId == windowId }
       if (win != null) {
         windowManager.updateInstanceProcessState(
           instanceId = win.instanceId,
-          processState = if (res.launched) AppProcessState.WORK_PROFILE_TASK_ACTIVE else AppProcessState.STAGED_IN_VAULT,
+          // Honest OS boundary: Android does not let non-system apps prove an external Work Profile task stayed running
+          processState = if (res.launched) AppProcessState.WORK_PROFILE_LAUNCH_DISPATCHED else AppProcessState.WORK_PROFILE_COMPANION,
           statusNote = res.detail,
         )
       }
       windowManager.pushNotification(
-        title = if (res.launched) "Work Profile Task Launched" else "Work Profile Launch Blocked",
+        title = if (res.launched) "Work Profile Launch Requested" else "Work Profile Launch Failed",
         message = res.detail,
         severity = if (res.launched) SecuritySeverity.INFO else SecuritySeverity.WARNING,
       )
@@ -534,14 +625,17 @@ class HorusViewModel(
       val result = container.packageInspector.importAndInspectFromUri(uri)
       result.onSuccess { report ->
         _latestInspection.value = report
+        val candidateBase = File(report.stagedVaultPath, "base.apk")
+        lastInspectedArchiveFile = candidateBase.takeIf { it.exists() && it.isFile }
+        _canReinspectLatest.value = lastInspectedArchiveFile != null
         _vaultZones.value = container.storageManager.computeAllZoneUsage()
         _selectedZoneFiles.value = container.storageManager.listZoneFiles(_selectedZone.value)
         windowManager.pushNotification(
-          title = "Package Staged: ${report.displayName}",
-          message = "${report.format.name} • ${report.signatureStatus.label} • Risk ${report.riskScore}/100",
+          title = "Inspected: ${report.displayName}",
+          message = "${report.inspectionVerdict.label} • ${report.signatureStatus.label} • Risk ${report.riskScore}/100",
           severity = if (report.riskScore >= 60) SecuritySeverity.WARNING else SecuritySeverity.INFO,
         )
-        _messages.tryEmit("Inspected & staged ${report.displayName} (${report.format.name})")
+        _messages.tryEmit("${report.displayName}: ${report.inspectionVerdict.label} (${report.archiveEntryCount} entries)")
       }.onFailure { err ->
         _messages.tryEmit("Import failed: ${err.message ?: "unreadable archive"}")
       }
@@ -549,36 +643,80 @@ class HorusViewModel(
     }
   }
 
-  fun installIntoWorkProfile(packageName: String, stagingDirPath: String) {
+  fun reinspectLatestPackage() {
+    val file = lastInspectedArchiveFile ?: _latestInspection.value?.let {
+      val base = File(it.stagedVaultPath, "base.apk")
+      if (base.exists() && base.isFile) base else null
+    }
+    if (file == null || !file.exists()) {
+      _messages.tryEmit("لا يوجد أرشيف محفوظ لإعادة فحصه؛ يرجى اختيار الملف من جديد.")
+      return
+    }
     viewModelScope.launch {
-      when (val outcome = container.workProfileManager.installIntoIsolatedProfile(packageName, stagingDirPath)) {
-        is IsolatedInstallOutcome.SessionCommitted -> {
-          windowManager.pushNotification("Work Profile Install Dispatched", "Session #${outcome.sessionId} for $packageName")
-          _messages.tryEmit("PackageInstaller session #${outcome.sessionId} dispatched to Work Profile.")
-        }
-        is IsolatedInstallOutcome.ProvisioningRequired -> {
-          windowManager.pushNotification("Work Profile Required", outcome.reason, SecuritySeverity.WARNING)
-          _messages.tryEmit(outcome.reason)
-        }
-        is IsolatedInstallOutcome.VerificationFailed -> {
-          windowManager.pushNotification("Package Verification Blocked", outcome.reason, SecuritySeverity.CRITICAL)
-          _messages.tryEmit(outcome.reason)
-        }
-        is IsolatedInstallOutcome.Failed -> {
-          _messages.tryEmit("Install failed: ${outcome.reason}")
-        }
+      _isInspecting.value = true
+      runCatching {
+        container.packageInspector.inspectLocalArchive(file)
+      }.onSuccess { report ->
+        lastInspectedArchiveFile = file
+        _canReinspectLatest.value = true
+        _latestInspection.value = report
+        _vaultZones.value = container.storageManager.computeAllZoneUsage()
+        _selectedZoneFiles.value = container.storageManager.listZoneFiles(_selectedZone.value)
+        _messages.tryEmit("تمت إعادة الفحص: ${report.inspectionVerdict.label} (${report.archiveEntryCount} entries)")
+      }.onFailure { err ->
+        _messages.tryEmit("تعذرت إعادة الفحص: ${err.message ?: "unknown error"}")
       }
-      _workProfileStatus.value = container.workProfileManager.inspectProfileStatus()
+      _isInspecting.value = false
+    }
+  }
+
+  fun installIntoWorkProfile(packageName: String, stagingDirPath: String) {
+    if (packageName in _inFlightPackageOps.value) {
+      _messages.tryEmit("هناك عملية تثبيت قيد التنفيذ بالفعل للتطبيق $packageName.")
+      return
+    }
+    viewModelScope.launch {
+      _inFlightPackageOps.value = _inFlightPackageOps.value + packageName
+      try {
+        when (val outcome = container.workProfileManager.installIntoIsolatedProfile(packageName, stagingDirPath)) {
+          is IsolatedInstallOutcome.SessionCommitted -> {
+            windowManager.pushNotification("Work Profile Install Dispatched", "Session #${outcome.sessionId} for $packageName")
+            _messages.tryEmit("PackageInstaller session #${outcome.sessionId} dispatched to Work Profile.")
+          }
+          is IsolatedInstallOutcome.ProvisioningRequired -> {
+            windowManager.pushNotification("Work Profile Required", outcome.reason, SecuritySeverity.WARNING)
+            _messages.tryEmit(outcome.reason)
+          }
+          is IsolatedInstallOutcome.VerificationFailed -> {
+            windowManager.pushNotification("Package Verification Blocked", outcome.reason, SecuritySeverity.CRITICAL)
+            _messages.tryEmit(outcome.reason)
+          }
+          is IsolatedInstallOutcome.Failed -> {
+            _messages.tryEmit("Install failed: ${outcome.reason}")
+          }
+        }
+        _workProfileStatus.value = container.workProfileManager.inspectProfileStatus()
+        refreshAllTelemetry()
+      } finally {
+        _inFlightPackageOps.value = _inFlightPackageOps.value - packageName
+      }
     }
   }
 
   fun launchSandboxedApp(packageName: String) {
     viewModelScope.launch {
-      val launched = container.workProfileManager.launchIsolatedPackage(packageName)
-      if (launched) {
-        _messages.tryEmit("Launched $packageName inside Managed Work Profile.")
+      val verified = withContext(Dispatchers.IO) {
+        container.workProfileManager.verifyInstalledInWorkProfile(packageName)
+      }
+      if (!verified) {
+        _messages.tryEmit("$packageName محفوظ في Vault فقط وغير مثبت داخل Work Profile.")
+        return@launch
+      }
+      val res = container.workProfileManager.launchIsolatedPackageWithOptions(packageName)
+      if (res.launched) {
+        _messages.tryEmit("تم إرسال طلب تشغيل $packageName إلى Work Profile: ${res.detail}")
       } else {
-        _messages.tryEmit("$packageName is staged in Vault; install it inside an active Work Profile to launch.")
+        _messages.tryEmit("تعذر تشغيل $packageName داخل Work Profile: ${res.detail}")
       }
     }
   }
@@ -600,6 +738,9 @@ class HorusViewModel(
 
   fun securelyDeleteApp(packageName: String) {
     viewModelScope.launch {
+      container.cloneEnvironmentStorage.removeCloneEnvironment(packageName)
+      _cloneSummaries.value = _cloneSummaries.value - packageName
+      _cloneProgress.value = _cloneProgress.value - packageName
       val report = container.securityAuditor.securelyDeleteAppAndData(packageName)
       _vaultZones.value = container.storageManager.computeAllZoneUsage()
       _selectedZoneFiles.value = container.storageManager.listZoneFiles(_selectedZone.value)
@@ -712,46 +853,207 @@ class HorusViewModel(
   }
 
   fun cloneHostAppToWorkProfile(packageName: String) {
+    if (packageName in _inFlightPackageOps.value) {
+      _messages.tryEmit("هناك عملية نسخ أو تثبيت قيد التنفيذ بالفعل للتطبيق $packageName.")
+      return
+    }
     viewModelScope.launch {
-      val map = _cloneStates.value.toMutableMap()
-      map[packageName] = CloneInstallState.Extracting
-      _cloneStates.value = map
+      _inFlightPackageOps.value = _inFlightPackageOps.value + packageName
+      try {
+        val map = _cloneStates.value.toMutableMap()
+        map[packageName] = CloneInstallState.Extracting
+        _cloneStates.value = map
 
-      container.hostAppIntegrationManager.cloneHostAppToWorkProfile(
-        packageName = packageName,
-        workProfileManager = container.workProfileManager,
-        onStateChange = { st ->
-          val cur = _cloneStates.value.toMutableMap()
-          cur[packageName] = st
-          _cloneStates.value = cur
-          when (st) {
-            is CloneInstallState.Installed -> {
-              _messages.tryEmit(st.message)
-              refreshAllTelemetry()
+        container.hostAppIntegrationManager.cloneHostAppToWorkProfile(
+          packageName = packageName,
+          workProfileManager = container.workProfileManager,
+          onStateChange = { st ->
+            val cur = _cloneStates.value.toMutableMap()
+            cur[packageName] = st
+            _cloneStates.value = cur
+            when (st) {
+              is CloneInstallState.Installed -> {
+                _messages.tryEmit(st.message)
+                refreshAllTelemetry()
+              }
+              is CloneInstallState.Failed -> {
+                _messages.tryEmit(st.reason)
+              }
+              is CloneInstallState.Extracting -> {
+                _messages.tryEmit("جاري استخراج ملفات APK للتطبيق $packageName...")
+              }
+              is CloneInstallState.Installing -> {
+                _messages.tryEmit("جاري تثبيت $packageName في بيئة HORUS Work Profile...")
+              }
+              CloneInstallState.Idle -> Unit
             }
-            is CloneInstallState.Failed -> {
-              _messages.tryEmit(st.reason)
-            }
-            is CloneInstallState.Extracting -> {
-              _messages.tryEmit("جاري استخراج ملفات APK للتطبيق $packageName...")
-            }
-            is CloneInstallState.Installing -> {
-              _messages.tryEmit("جاري تثبيت $packageName في بيئة HORUS Work Profile...")
-            }
-            CloneInstallState.Idle -> Unit
-          }
-        },
+          },
+        )
+      } finally {
+        _inFlightPackageOps.value = _inFlightPackageOps.value - packageName
+      }
+    }
+  }
+
+  fun cloneAppWithoutWorkProfile(packageName: String) {
+    if (packageName in _inFlightPackageOps.value) {
+      _messages.tryEmit("هناك عملية استنساخ قيد التنفيذ بالفعل للتطبيق $packageName.")
+      return
+    }
+    viewModelScope.launch(vmExceptionHandler) {
+      _inFlightPackageOps.value = _inFlightPackageOps.value + packageName
+      try {
+        val result = container.cloneEngine.cloneInstalledHostApp(
+          packageName = packageName,
+          onProgress = { event ->
+            val updated = _cloneProgress.value.toMutableMap()
+            updated[packageName] = event
+            _cloneProgress.value = updated
+          },
+        )
+        result.onSuccess { summary ->
+          val updatedSummaries = _cloneSummaries.value.toMutableMap()
+          updatedSummaries[packageName] = summary
+          _cloneSummaries.value = updatedSummaries
+          _vaultZones.value = container.storageManager.computeAllZoneUsage()
+          windowManager.pushNotification(
+            title = "Clone Ready: ${summary.displayName}",
+            message = summary.statusMessage,
+            severity = SecuritySeverity.INFO,
+          )
+          _messages.tryEmit(summary.statusMessage)
+          refreshAllTelemetry()
+        }.onFailure { err ->
+          _messages.tryEmit("فشل الاستنساخ: ${err.message ?: "خطأ غير معروف"}")
+        }
+      } finally {
+        _inFlightPackageOps.value = _inFlightPackageOps.value - packageName
+      }
+    }
+  }
+
+  fun cloneInspectedPackage(report: PackageInspectionReport) {
+    val pkg = report.packageName
+    if (pkg in _inFlightPackageOps.value) {
+      _messages.tryEmit("هناك عملية استنساخ قيد التنفيذ بالفعل للتطبيق $pkg.")
+      return
+    }
+    viewModelScope.launch(vmExceptionHandler) {
+      _inFlightPackageOps.value = _inFlightPackageOps.value + pkg
+      try {
+        val result = container.cloneEngine.cloneFromInspectionReport(
+          report = report,
+          onProgress = { event ->
+            val updated = _cloneProgress.value.toMutableMap()
+            updated[pkg] = event
+            _cloneProgress.value = updated
+          },
+        )
+        result.onSuccess { summary ->
+          val updatedSummaries = _cloneSummaries.value.toMutableMap()
+          updatedSummaries[pkg] = summary
+          _cloneSummaries.value = updatedSummaries
+          _vaultZones.value = container.storageManager.computeAllZoneUsage()
+          windowManager.pushNotification(
+            title = "Bundle Cloned: ${summary.displayName}",
+            message = summary.statusMessage,
+            severity = SecuritySeverity.INFO,
+          )
+          _messages.tryEmit(summary.statusMessage)
+          refreshAllTelemetry()
+        }.onFailure { err ->
+          _messages.tryEmit("فشل استنساخ الحزمة: ${err.message ?: "خطأ غير معروف"}")
+        }
+      } finally {
+        _inFlightPackageOps.value = _inFlightPackageOps.value - pkg
+      }
+    }
+  }
+
+  fun openCloneContainer(context: android.content.Context, packageName: String) {
+    openCloneDiagnostics(context, packageName)
+  }
+
+  /** Opens internal diagnostics/compartment inspector — NEVER presented as launching the third-party app. */
+  fun openCloneDiagnostics(context: android.content.Context, packageName: String) {
+    runCatching {
+      val intent = HorusCloneContainerActivity.buildIntent(context, packageName)
+      if (context !is android.app.Activity) {
+        intent.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+      }
+      context.startActivity(intent)
+    }.onFailure { err ->
+      _messages.tryEmit("تعذر فتح شاشة التشخيص: ${err.message ?: "unknown error"}")
+    }
+  }
+
+  fun dismissCloneControlBar() {
+    _activeCloneSession.value = null
+    _lastRuntimeError.value = null
+  }
+
+  fun reportCloneRuntimeError(detail: String) {
+    viewModelScope.launch(vmExceptionHandler) {
+      val activePkg = _activeCloneSession.value?.packageName ?: "horus.runtime"
+      container.coreRepository.logSecurityEvent(
+        category = SecurityCategory.PROFILE,
+        severity = SecuritySeverity.WARNING,
+        packageName = activePkg,
+        title = "Clone runtime launch error reported",
+        detail = detail.take(400),
       )
+      _messages.tryEmit("تم تسجيل تقرير الخطأ في مركز الأمان.")
+    }
+  }
+
+  fun backupClone(packageName: String) {
+    viewModelScope.launch(vmExceptionHandler) {
+      runCatching {
+        withContext(Dispatchers.IO) {
+          container.cloneEnvironmentStorage.backupCloneData(packageName, includeApk = false)
+        }
+      }.onSuccess { (file, sha) ->
+        _vaultZones.value = container.storageManager.computeAllZoneUsage()
+        _messages.tryEmit("تم إنشاء نسخة احتياطية للنسخة: ${file.name} (${sha.take(10)}…)")
+      }.onFailure { err ->
+        _messages.tryEmit("فشل النسخ الاحتياطي للنسخة: ${err.message}")
+      }
+    }
+  }
+
+  fun clearCloneCache(packageName: String) {
+    viewModelScope.launch(vmExceptionHandler) {
+      val removed = withContext(Dispatchers.IO) {
+        container.cloneEnvironmentStorage.clearCloneCache(packageName)
+      }
+      refreshAllTelemetry()
+      _messages.tryEmit("تم مسح Cache للنسخة $packageName ($removed ملف).")
     }
   }
 
   fun launchWorkProfileApp(packageName: String) {
     viewModelScope.launch {
-      val res = container.workProfileManager.launchIsolatedPackageWithOptions(packageName)
-      if (res.launched) {
-        _messages.tryEmit(res.detail)
+      val label = _cloneSummaries.value[packageName]?.displayName
+        ?: _hostApps.value.firstOrNull { it.packageName == packageName }?.label
+        ?: packageName
+      val result = withContext(Dispatchers.IO) {
+        container.runtimeBackendResolver.launchClonedApp(packageName)
+      }
+      val session = RecentCloneSession(
+        packageName = packageName,
+        displayName = label,
+        canLaunchRealApp = result.launched,
+        lastDispatchedAt = System.currentTimeMillis(),
+      )
+      _activeCloneSession.value = session
+      _recentCloneSessions.value = (listOf(session) + _recentCloneSessions.value.filterNot { it.packageName == packageName }).take(6)
+
+      if (result.launched) {
+        _lastRuntimeError.value = null
+        _messages.tryEmit("تم إرسال طلب تشغيل واجهة $label الحقيقية إلى Work Profile: ${result.detail}")
       } else {
-        _messages.tryEmit("تعذر تشغيل التطبيق في Work Profile: ${res.detail}")
+        _lastRuntimeError.value = result.detail
+        _messages.tryEmit(result.detail)
       }
     }
   }
@@ -850,6 +1152,8 @@ class HorusViewModel(
     val desktopState: DesktopWorkspaceState,
     val verifiedWorkProfilePackages: Set<String>,
     val appIcons: Map<String, ImageBitmap>,
+    val cloneProgress: Map<String, CloneProgressEvent>,
+    val cloneSummaries: Map<String, CloneRecordSummary>,
   )
 
   private data class DiagnosticsPart(
@@ -861,6 +1165,8 @@ class HorusViewModel(
     val lastSu: VirtualSuDecision?,
     val startupWarnings: List<StartupWarningItem>,
     val cloneStates: Map<String, CloneInstallState>,
+    val inFlightPackageOps: Set<String>,
+    val canReinspectLatest: Boolean,
   )
 
   class Factory(private val container: HorusContainer) : ViewModelProvider.Factory {

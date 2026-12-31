@@ -15,6 +15,21 @@ import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.VerifiedUser
 import androidx.compose.ui.graphics.vector.ImageVector
 
+import androidx.compose.material.icons.filled.Build
+import androidx.compose.material.icons.filled.DesktopWindows
+import androidx.compose.material.icons.filled.Home
+
+enum class HorusMainTab(
+  val route: String,
+  val label: String,
+  val icon: ImageVector,
+) {
+  HOME("tab_home", "الرئيسية", Icons.Filled.Home),
+  APPS("tab_apps", "التطبيقات", Icons.Filled.Apps),
+  DESKTOP("tab_desktop", "سطح المكتب", Icons.Filled.DesktopWindows),
+  TOOLS("tab_tools", "الأدوات", Icons.Filled.Build),
+}
+
 enum class HorusScreen(
   val route: String,
   val title: String,

@@ -6,6 +6,7 @@ import android.content.pm.PackageInfo
 import android.content.pm.Signature
 import androidx.test.core.app.ApplicationProvider
 import com.example.core.db.HorusDatabase
+import com.example.core.model.InspectionVerdict
 import com.example.core.model.PackageFormat
 import com.example.core.model.SignatureTrustStatus
 import com.example.core.prefs.HorusPreferencesRepository
@@ -19,6 +20,7 @@ import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -124,13 +126,10 @@ class PackageInspectorTest {
       zip.closeEntry()
     }
 
-    var blocked = false
-    try {
-      inspector.inspectLocalArchive(evilApks)
-    } catch (_: IllegalArgumentException) {
-      blocked = true
-    }
-    assertTrue("Zip slip path traversal must be rejected", blocked)
+    val report = inspector.inspectLocalArchive(evilApks)
+    assertEquals(InspectionVerdict.CORRUPTED_OR_TAMPERED, report.inspectionVerdict)
+    assertEquals(SignatureTrustStatus.TAMPERED, report.signatureStatus)
+    assertTrue("Zip slip path traversal must be flagged", report.rejectionReason != null)
   }
 
   @Test
@@ -176,13 +175,111 @@ class PackageInspectorTest {
         zip.closeEntry()
       }
     }
-    var countRejected = false
-    try {
-      boundedInspector.inspectLocalArchive(manyEntries)
-    } catch (_: SecurityException) {
-      countRejected = true
+    val report = boundedInspector.inspectLocalArchive(manyEntries)
+    assertEquals(InspectionVerdict.SECURITY_LIMIT_EXCEEDED, report.inspectionVerdict)
+    assertNotEquals(SignatureTrustStatus.TAMPERED, report.signatureStatus)
+    assertTrue("Limit exceeded must not auto-score 100/100", report.riskScore < 100)
+    assertTrue("Rejection reason must mention ZIP entries", report.rejectionReason?.contains("entries", ignoreCase = true) == true)
+  }
+
+  @Test
+  fun `valid apk with more than 512 entries passes inspection without false tampered verdict`() = runTest {
+    storage.initializeVaultStructure()
+    val realScaleApk = storage.resolveSafeZoneFile(VaultZone.PACKAGES, "large_valid_app.apk")
+    ZipOutputStream(FileOutputStream(realScaleApk)).use { zip ->
+      zip.putNextEntry(ZipEntry("AndroidManifest.xml"))
+      zip.write(byteArrayOf(0x03, 0x00, 0x08, 0x00))
+      zip.closeEntry()
+      repeat(750) { idx ->
+        zip.putNextEntry(ZipEntry("res/drawable/ic_item_$idx.png"))
+        zip.write(byteArrayOf(1, 2, 3))
+        zip.closeEntry()
+      }
     }
-    assertTrue("Excessive ZIP entries must throw SecurityException", countRejected)
+    inspector.testArchiveInfoOverride = {
+      @Suppress("DEPRECATION")
+      PackageInfo().apply {
+        packageName = "com.example.largevalid"
+        versionName = "3.4.0"
+        longVersionCode = 34L
+        applicationInfo = ApplicationInfo().apply {
+          packageName = "com.example.largevalid"
+          targetSdkVersion = 35
+          minSdkVersion = 24
+        }
+        signatures = arrayOf(Signature(ByteArray(64) { 0x33 }))
+      }
+    }
+
+    val report = inspector.inspectLocalArchive(realScaleApk)
+    assertEquals(InspectionVerdict.VALID_VERIFIED, report.inspectionVerdict)
+    assertEquals(SignatureTrustStatus.VERIFIED_SIGNER, report.signatureStatus)
+    assertEquals(751, report.archiveEntryCount)
+    assertTrue("Valid large APK must have low risk score", report.riskScore < 30)
+  }
+
+  @Test
+  fun `duplicate zip entry inside apk is rejected as tampered`() = runTest {
+    storage.initializeVaultStructure()
+    val dupApk = storage.resolveSafeZoneFile(VaultZone.PACKAGES, "duplicate_entry.apk")
+    ZipOutputStream(FileOutputStream(dupApk)).use { zip ->
+      zip.putNextEntry(ZipEntry("classes.dex"))
+      zip.write(byteArrayOf(1, 2, 3))
+      zip.closeEntry()
+      zip.putNextEntry(ZipEntry("AndroidManifest.xml"))
+      zip.write(byteArrayOf(4, 5, 6))
+      zip.closeEntry()
+    }
+    // Verify normal zip check fails on duplicate names by testing ZipSecurityGuards directly via crafted raw stream
+    val zipBytes = java.io.ByteArrayOutputStream()
+    ZipOutputStream(zipBytes).use { zip ->
+      val e1 = ZipEntry("classes.dex")
+      zip.putNextEntry(e1)
+      zip.write(byteArrayOf(1))
+      zip.closeEntry()
+      // Force duplicate name through ZipSecurityGuards.validateSafeEntryName + custom test with Apache-free check
+      val e2 = ZipEntry("./classes.dex")
+      zip.putNextEntry(e2)
+      zip.write(byteArrayOf(2))
+      zip.closeEntry()
+    }
+    val craftedDup = storage.resolveSafeZoneFile(VaultZone.PACKAGES, "shadowed_dup.apk")
+    craftedDup.writeBytes(zipBytes.toByteArray())
+
+    val report = inspector.inspectLocalArchive(craftedDup)
+    assertEquals(InspectionVerdict.CORRUPTED_OR_TAMPERED, report.inspectionVerdict)
+    assertEquals(SignatureTrustStatus.TAMPERED, report.signatureStatus)
+    assertTrue(
+      "Duplicate/conflicting entry must be flagged",
+      report.rejectionReason?.contains("Duplicate", ignoreCase = true) == true,
+    )
+  }
+
+  @Test
+  fun `apk exceeding single entry byte limit triggers security limit exceeded not tampered`() = runTest {
+    storage.initializeVaultStructure()
+    val tightInspector = PackageInspector(
+      context = context,
+      storageManager = storage,
+      coreRepository = coreRepo,
+      apkInspectionLimits = ArchiveExtractionLimits(
+        maxEntries = 100,
+        maxSingleEntryBytes = 1024L,
+        maxTotalExtractedBytes = 64 * 1024L,
+        maxCompressionRatio = 100.0,
+      ),
+    )
+    val bigEntryApk = storage.resolveSafeZoneFile(VaultZone.PACKAGES, "big_entry.apk")
+    ZipOutputStream(FileOutputStream(bigEntryApk)).use { zip ->
+      zip.putNextEntry(ZipEntry("assets/data.bin"))
+      zip.write(ByteArray(4096) { 0x42 })
+      zip.closeEntry()
+    }
+
+    val report = tightInspector.inspectLocalArchive(bigEntryApk)
+    assertEquals(InspectionVerdict.SECURITY_LIMIT_EXCEEDED, report.inspectionVerdict)
+    assertNotEquals(SignatureTrustStatus.TAMPERED, report.signatureStatus)
+    assertTrue(report.riskScore < 100)
   }
 
   @Test

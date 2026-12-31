@@ -8,7 +8,8 @@ enum class PackageFormat(val extension: String, val label: String) {
 }
 
 enum class SandboxInstallState(val label: String) {
-  STAGED("Staged in Vault"),
+  STAGED("Saved in Vault"),
+  INSPECTED("Inspected — Ready to Install"),
   PENDING_INSTALL("Pending Profile Install"),
   WORK_PROFILE_INSTALLED("Installed in Work Profile"),
   SUSPENDED("Suspended in Profile"),
@@ -20,6 +21,15 @@ enum class SignatureTrustStatus(val label: String) {
   MISMATCHED_SPLIT_SIGNATURES("Mismatched Split Signatures"),
   UNSIGNED_OR_INVALID("Unsigned or Invalid Signature"),
   TAMPERED("Corrupted or Tampered Package"),
+}
+
+enum class InspectionVerdict(val label: String) {
+  VALID_VERIFIED("Valid & Verified"),
+  VALID_NEEDS_REVIEW("Valid — Needs Security Review"),
+  UNSIGNED_OR_INVALID_SIGNATURE("Invalid or Missing Signature"),
+  SPLIT_SIGNATURE_MISMATCH("Split APK Signature Mismatch"),
+  SECURITY_LIMIT_EXCEEDED("Security Limit Exceeded (Review Required)"),
+  CORRUPTED_OR_TAMPERED("Corrupted or Tampered Archive"),
 }
 
 enum class SecuritySeverity {

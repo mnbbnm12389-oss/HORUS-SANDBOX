@@ -1,5 +1,8 @@
 package com.example.ui.desktop
 
+import android.content.Intent
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -21,6 +24,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.AdminPanelSettings
 import androidx.compose.material.icons.filled.Apps
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DesktopWindows
@@ -34,6 +38,7 @@ import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.ViewAgenda
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
@@ -52,6 +57,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.core.db.SandboxAppEntity
 import com.example.core.model.AppDisplayPreference
+import com.example.core.model.AppProcessState
 import com.example.core.model.DesktopOrientationPreference
 import com.example.core.model.PreferredWindowMode
 import com.example.core.model.SandboxInstallState
@@ -743,6 +749,7 @@ fun DesktopSettingsContent(
   }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun WorkProfileCompanionContent(
   app: SandboxAppEntity?,
@@ -753,10 +760,24 @@ fun WorkProfileCompanionContent(
   onDeployToWorkProfile: (String, String) -> Unit,
   onOpenNewInstance: (SandboxAppEntity) -> Unit,
   onOpenSecurityCenter: () -> Unit,
+  canLaunchWorkProvisioning: Boolean = false,
+  buildWorkProvisioningIntent: () -> Intent? = { null },
+  onOpenVirtualEnvironment: () -> Unit = {},
   modifier: Modifier = Modifier,
 ) {
-  val profileActive = state.workProfileStatus?.capabilityState == ProfileCapabilityState.PROFILE_OWNER_ACTIVE
+  val wpStatus = state.workProfileStatus
+  val profileReady = wpStatus?.capabilityState == ProfileCapabilityState.PROFILE_OWNER_ACTIVE &&
+    wpStatus.isRunningInsideManagedProfile
   val freeformSupported = state.desktopState.nativeFreeformSupported
+  val isVerifiedCompanion = app != null && state.isVerifiedInWorkProfile(app.packageName)
+  val isInspected = app?.installState == SandboxInstallState.INSPECTED.name ||
+    app?.installState == SandboxInstallState.WORK_PROFILE_INSTALLED.name ||
+    isVerifiedCompanion
+  val isInFlight = app != null && app.packageName in state.inFlightPackageOps
+  val launchDispatched = instance?.processState == AppProcessState.WORK_PROFILE_LAUNCH_DISPATCHED
+  val provisionLauncher = rememberLauncherForActivityResult(
+    contract = ActivityResultContracts.StartActivityForResult(),
+  ) { /* Status refreshed via workspace controls */ }
 
   LazyColumn(
     modifier = modifier
@@ -772,7 +793,6 @@ fun WorkProfileCompanionContent(
           horizontalArrangement = Arrangement.spacedBy(12.dp),
           verticalAlignment = Alignment.CenterVertically,
         ) {
-          val isVerifiedCompanion = app != null && state.isVerifiedInWorkProfile(app.packageName)
           if (app != null) {
             HorusBadgedAppIcon(
               packageName = app.packageName,
@@ -788,34 +808,85 @@ fun WorkProfileCompanionContent(
             Text(app?.packageName ?: "Unknown package", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
           }
           HorusStatusBadge(
-            label = if (isVerifiedCompanion) SandboxInstallState.WORK_PROFILE_INSTALLED.name else (app?.installState ?: "STAGED"),
-            tone = if (isVerifiedCompanion) HorusTone.EMERALD else HorusTone.AMBER,
+            label = when {
+              launchDispatched -> "Launch Requested"
+              isVerifiedCompanion -> SandboxInstallState.WORK_PROFILE_INSTALLED.label
+              isInspected -> SandboxInstallState.INSPECTED.label
+              else -> SandboxInstallState.STAGED.label
+            },
+            tone = when {
+              launchDispatched -> HorusTone.CYAN
+              isVerifiedCompanion -> HorusTone.EMERALD
+              isInspected -> HorusTone.CYAN
+              else -> HorusTone.AMBER
+            },
           )
         }
+        Spacer(Modifier.height(6.dp))
         Text(
           text = "Window: $windowId • Instance: ${instance?.instanceId ?: "-"} (#${instance?.instanceNumber ?: 1})\n" +
-            "Profile: ${instance?.profileId ?: "WORK_PROFILE"} • Lifecycle: ${instance?.lifecycleState?.name ?: "ACTIVE_FOREGROUND"}\n" +
-            "Process: ${instance?.processState?.label ?: "Work Profile Companion"}",
+            "Profile: ${instance?.profileId ?: if (isVerifiedCompanion) "WORK_PROFILE_USER" else "VAULT_STAGED"}\n" +
+            "Process: ${instance?.processState?.label ?: if (isVerifiedCompanion) AppProcessState.WORK_PROFILE_COMPANION.label else AppProcessState.STAGED_IN_VAULT.label}",
           style = MaterialTheme.typography.bodySmall,
           color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
+        Spacer(Modifier.height(8.dp))
+        Text("Lifecycle Checklist", style = MaterialTheme.typography.labelLarge)
+        Spacer(Modifier.height(4.dp))
+        FlowRow(
+          horizontalArrangement = Arrangement.spacedBy(6.dp),
+          verticalArrangement = Arrangement.spacedBy(6.dp),
+          modifier = Modifier.testTag("companion_lifecycle_pills"),
+        ) {
+          HorusStatusBadge(label = "Saved in Vault: Yes", tone = HorusTone.EMERALD)
+          HorusStatusBadge(
+            label = if (isInspected) "Inspected: Yes" else "Inspected: No",
+            tone = if (isInspected) HorusTone.EMERALD else HorusTone.AMBER,
+          )
+          HorusStatusBadge(
+            label = if (profileReady) "Ready to Install: Yes" else "Ready to Install: Needs Profile",
+            tone = if (profileReady) HorusTone.CYAN else HorusTone.AMBER,
+          )
+          HorusStatusBadge(
+            label = if (isVerifiedCompanion) "Installed in Work Profile: Yes" else "Installed in Work Profile: No",
+            tone = if (isVerifiedCompanion) HorusTone.EMERALD else HorusTone.CRIMSON,
+          )
+          HorusStatusBadge(
+            label = if (isVerifiedCompanion) "Launchable: Yes" else "Launchable: No",
+            tone = if (isVerifiedCompanion) HorusTone.EMERALD else HorusTone.AMBER,
+          )
+          if (launchDispatched) {
+            HorusStatusBadge(label = "Launch Requested (OS Task)", tone = HorusTone.CYAN)
+          }
+        }
       }
     }
 
     item {
       HorusNoticeBanner(
-        title = if (freeformSupported) "Work Profile Companion (Freeform Launch Supported)" else "Work Profile Companion Presentation",
-        message = if (freeformSupported) {
-          "This device advertises FEATURE_FREEFORM_WINDOW_MANAGEMENT. Launching sends window bounds via ActivityOptions.setLaunchBounds() without weakening Work Profile isolation."
-        } else {
-          "Android prohibits ordinary apps from embedding external Work Profile Activities directly inside Compose views (TaskView requires privileged system permissions). Launching opens the isolated Work Profile task via LauncherApps while preserving desktop tracking."
+        title = when {
+          !isVerifiedCompanion -> "Saved in Vault Only — Not Installed"
+          freeformSupported -> "Work Profile Companion (Freeform Bounds Supported)"
+          else -> "External OS Work Profile Task"
         },
-        tone = if (profileActive) HorusTone.CYAN else HorusTone.AMBER,
+        message = when {
+          !isVerifiedCompanion ->
+            "This package is stored inside HORUS_SANDBOX Vault only and is NOT installed in a Managed Work Profile yet. " +
+              if (profileReady) {
+                "Tap Install Inside Managed Work Profile below to dispatch a real PackageInstaller session."
+              } else {
+                "Android requires an active Managed Work Profile (Profile Owner) before installing and launching an isolated copy."
+              }
+          freeformSupported ->
+            "This device advertises FEATURE_FREEFORM_WINDOW_MANAGEMENT. Launching sends window bounds via ActivityOptions.setLaunchBounds() without weakening Work Profile isolation. Non-system apps cannot confirm whether an external task stayed active after dispatch."
+          else ->
+            "Android prohibits ordinary apps from embedding external Work Profile Activities directly inside Compose views (TaskView requires privileged system permissions). Launching dispatches the isolated Work Profile task via LauncherApps; HORUS accurately tracks it as 'Launch Requested' rather than claiming verified in-process execution."
+        },
+        tone = if (isVerifiedCompanion && profileReady) HorusTone.CYAN else HorusTone.AMBER,
       )
     }
 
     if (app != null) {
-      val isVerifiedCompanion = state.isVerifiedInWorkProfile(app.packageName)
       item {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
           if (isVerifiedCompanion) {
@@ -828,17 +899,66 @@ fun WorkProfileCompanionContent(
             ) {
               Icon(Icons.Filled.Launch, contentDescription = null, modifier = Modifier.size(18.dp))
               Spacer(Modifier.width(6.dp))
-              Text("Launch Inside Managed Work Profile")
+              Text(if (launchDispatched) "Launch Again in Work Profile" else "Launch Inside Managed Work Profile")
+            }
+          } else if (profileReady) {
+            Button(
+              onClick = { onDeployToWorkProfile(app.packageName, app.vaultPath) },
+              enabled = !isInFlight,
+              colors = ButtonDefaults.buttonColors(containerColor = HorusAmber, contentColor = HorusObsidian),
+              modifier = Modifier
+                .fillMaxWidth()
+                .testTag("companion_install_work_profile_${app.packageName}"),
+            ) {
+              if (isInFlight) {
+                CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                Spacer(Modifier.width(6.dp))
+                Text("Installing in Work Profile…")
+              } else {
+                Icon(Icons.Filled.Layers, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("Install Inside Managed Work Profile")
+              }
+            }
+          } else {
+            Button(
+              onClick = {
+                val intent = buildWorkProvisioningIntent()
+                if (canLaunchWorkProvisioning && intent != null) {
+                  runCatching { provisionLauncher.launch(intent) }
+                    .onFailure { onOpenVirtualEnvironment() }
+                } else {
+                  onOpenVirtualEnvironment()
+                }
+              },
+              colors = ButtonDefaults.buttonColors(containerColor = HorusAmber, contentColor = HorusObsidian),
+              modifier = Modifier
+                .fillMaxWidth()
+                .testTag("companion_provision_work_profile_btn"),
+            ) {
+              Icon(Icons.Filled.AdminPanelSettings, contentDescription = null, modifier = Modifier.size(18.dp))
+              Spacer(Modifier.width(6.dp))
+              Text(
+                if (canLaunchWorkProvisioning && wpStatus?.isProfileOwner != true) {
+                  "Provision Managed Work Profile"
+                } else {
+                  "Open Work Profile Setup"
+                },
+              )
             }
           }
+
           Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-            FilledTonalButton(
-              onClick = { onDeployToWorkProfile(app.packageName, app.vaultPath) },
-              modifier = Modifier.weight(1f),
-            ) {
-              Icon(Icons.Filled.Layers, contentDescription = null, modifier = Modifier.size(16.dp))
-              Spacer(Modifier.width(4.dp))
-              Text("Deploy Profile", maxLines = 1)
+            if (isVerifiedCompanion) {
+              FilledTonalButton(
+                onClick = { onDeployToWorkProfile(app.packageName, app.vaultPath) },
+                enabled = !isInFlight,
+                modifier = Modifier.weight(1f),
+              ) {
+                Icon(Icons.Filled.Layers, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(4.dp))
+                Text("Reinstall", maxLines = 1)
+              }
             }
             OutlinedButton(
               onClick = { onOpenNewInstance(app) },

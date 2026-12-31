@@ -260,3 +260,61 @@ fun formatTimestamp(epochMs: Long): String {
   if (epochMs <= 0L) return "Never"
   return SimpleDateFormat("MMM dd, HH:mm:ss", Locale.US).format(Date(epochMs))
 }
+
+@Composable
+fun HorusGlassPanel(
+  modifier: Modifier = Modifier,
+  borderColor: Color = HorusSlateBorder.copy(alpha = 0.85f),
+  containerColor: Color = HorusSlateDeep.copy(alpha = 0.84f),
+  content: @Composable ColumnScope.() -> Unit,
+) {
+  Surface(
+    modifier = modifier.fillMaxWidth(),
+    shape = RoundedCornerShape(18.dp),
+    color = containerColor,
+    border = BorderStroke(1.dp, borderColor),
+    tonalElevation = 1.dp,
+  ) {
+    Column(
+      modifier = Modifier.padding(16.dp),
+      verticalArrangement = Arrangement.spacedBy(10.dp),
+      content = content,
+    )
+  }
+}
+
+@Composable
+fun HorusConfirmDialog(
+  title: String,
+  message: String,
+  confirmLabel: String,
+  dismissLabel: String = "إلغاء",
+  onConfirm: () -> Unit,
+  onDismiss: () -> Unit,
+  isDestructive: Boolean = false,
+) {
+  androidx.compose.material3.AlertDialog(
+    onDismissRequest = onDismiss,
+    containerColor = HorusSlateElevated,
+    title = { Text(title, style = MaterialTheme.typography.titleLarge) },
+    text = { Text(message, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant) },
+    confirmButton = {
+      androidx.compose.material3.Button(
+        onClick = onConfirm,
+        colors = if (isDestructive) {
+          androidx.compose.material3.ButtonDefaults.buttonColors(containerColor = HorusCrimson, contentColor = Color.White)
+        } else {
+          androidx.compose.material3.ButtonDefaults.buttonColors()
+        },
+      ) {
+        Text(confirmLabel)
+      }
+    },
+    dismissButton = {
+      androidx.compose.material3.TextButton(onClick = onDismiss) {
+        Text(dismissLabel)
+      }
+    },
+  )
+}
+
