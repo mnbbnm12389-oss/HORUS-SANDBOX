@@ -236,8 +236,8 @@ Further physical-device testing and compatibility validation are required before
 1. Open the **Actions** tab in the GitHub repository and select **HORUS SANDBOX APK Release**.
 2. Click **Run workflow**.
 3. Choose the **build_mode**:
-   - `development-debug` — builds `./gradlew :app:assembleDebug` using the repository's consistent `debug.keystore.base64` (`androiddebugkey`) and publishes a clearly labeled **Pre-release** directly on the **Releases** page for real-phone testing (no production secrets required).
-   - `release` — builds `./gradlew :app:assembleRelease` and publishes a production-signed APK directly to **GitHub Releases** (requires the signing secrets below; fails safely if secrets are missing).
+   - `development-debug` *(default)* — builds `./gradlew :app:assembleDebug` using `HORUS_DEBUG_KEYSTORE_BASE64` (if configured), repository `debug.keystore` / `debug.keystore.base64`, or a generated development debug keystore, and publishes a clearly labeled **Pre-release** directly on the **Releases** page for real-phone testing (no production secrets required).
+   - `release` — builds `./gradlew :app:assembleRelease` and publishes a production-signed APK directly to **GitHub Releases** (requires `RELEASE_KEYSTORE_BASE64`, `RELEASE_STORE_PASSWORD`, and `RELEASE_KEY_PASSWORD`; fails safely if secrets are missing).
 4. Optionally enter a **release_tag** (for example `v1.0.0` or `dev-test-1`). Existing tags are rejected safely so unrelated releases are never overwritten.
 5. **No Actions Artifacts are used:** the APK is uploaded directly to **GitHub Releases**, where it remains downloadable under **Assets**.
 

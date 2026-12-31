@@ -7,20 +7,20 @@ on:
   workflow_dispatch:
     inputs:
       build_mode:
-        description: "Build variant ('release' requires signing secrets; 'development-debug' creates a clearly marked debug pre-release)"
+        description: "Build mode: 'development-debug' (default: installable debug pre-release, no production secrets needed) or 'release' (production-signed release; requires RELEASE_* secrets)"
         required: true
-        default: "release"
+        default: "development-debug"
         type: choice
         options:
-          - release
           - development-debug
+          - release
       release_tag:
         description: "Optional Git tag for the GitHub Release (e.g. v1.0.0). Leave empty to auto-generate a unique tag."
         required: false
         default: ""
         type: string
       prerelease:
-        description: "Mark release as a GitHub Pre-release (always forced true for development-debug builds)"
+        description: "GitHub Release classification only: mark a 'release' build as Pre-release (development-debug is always published as a pre-release)"
         required: false
         default: false
         type: boolean
@@ -68,7 +68,7 @@ jobs:
             SIGNING_READY="false"
           fi
 
-          REQUESTED_MODE="${INPUT_BUILD_MODE:-release}"
+          REQUESTED_MODE="${INPUT_BUILD_MODE:-development-debug}"
 
           if [ "${GITHUB_EVENT_NAME}" = "workflow_dispatch" ]; then
             if [ "$REQUESTED_MODE" = "release" ] && [ "$SIGNING_READY" != "true" ]; then
