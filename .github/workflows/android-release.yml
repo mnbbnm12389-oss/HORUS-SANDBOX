@@ -134,14 +134,43 @@ jobs:
           distribution: temurin
           java-version: "21"
 
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
-
-      - name: Accept Android SDK licenses and install target platform
+      - name: Set up Android SDK and install required packages
         run: |
           set -euo pipefail
-          yes | sdkmanager --licenses >/dev/null || true
-          sdkmanager "platform-tools" "platforms;android-37" >/dev/null || true
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          if [ ! -d "$SDK_ROOT" ]; then
+            echo "::error::Android SDK root not found at '${SDK_ROOT}'."
+            exit 1
+          fi
+
+          SDKMANAGER=$(find "${SDK_ROOT}/cmdline-tools" -name sdkmanager -type f 2>/dev/null | sort -V | tail -n1 || true)
+          if [ -z "$SDKMANAGER" ] && command -v sdkmanager >/dev/null 2>&1; then
+            SDKMANAGER="$(command -v sdkmanager)"
+          fi
+          if [ -z "$SDKMANAGER" ]; then
+            echo "::error::Android sdkmanager not found under '${SDK_ROOT}/cmdline-tools'."
+            exit 1
+          fi
+
+          echo "Using existing sdkmanager: ${SDKMANAGER}"
+          echo "ANDROID_HOME=${SDK_ROOT}" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=${SDK_ROOT}" >> "$GITHUB_ENV"
+          echo "$(dirname "$SDKMANAGER")" >> "$GITHUB_PATH"
+          echo "${SDK_ROOT}/platform-tools" >> "$GITHUB_PATH"
+
+          # Accept SDK licenses non-interactively without failing on SIGPIPE from `yes`
+          set +o pipefail
+          yes 2>/dev/null | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses >/dev/null
+          set -o pipefail
+
+          # Install exact packages required by compileSdk 37 and AGP 9.1.1 (no deprecated 'tools')
+          "$SDKMANAGER" --sdk_root="$SDK_ROOT" --install \
+            "platform-tools" \
+            "platforms;android-37.0" \
+            "build-tools;37.0.0"
+
+          echo "Verified installed Android SDK packages:"
+          "$SDKMANAGER" --sdk_root="$SDK_ROOT" --list_installed
 
       - name: Set up Gradle with dependency caching
         uses: gradle/actions/setup-gradle@v4
@@ -165,11 +194,18 @@ jobs:
             fi
             echo "keystore_path=${KEYSTORE_FILE}" >> "$GITHUB_OUTPUT"
           else
-            if [ ! -f "debug.keystore" ] && [ -f "debug.keystore.base64" ]; then
-              base64 --decode debug.keystore.base64 > debug.keystore
+            if [ -f "debug.keystore" ]; then
+              echo "created_debug_keystore=false" >> "$GITHUB_OUTPUT"
+            elif [ -f "debug.keystore.base64" ]; then
+              tr -d '[:space:]' < debug.keystore.base64 | base64 --decode > debug.keystore
+              if [ ! -s "debug.keystore" ]; then
+                echo "::error::Decoded debug.keystore is empty."
+                exit 1
+              fi
               echo "created_debug_keystore=true" >> "$GITHUB_OUTPUT"
             else
-              echo "created_debug_keystore=false" >> "$GITHUB_OUTPUT"
+              echo "::error::Neither debug.keystore nor debug.keystore.base64 was found; refusing to generate an inconsistent ephemeral debug keystore."
+              exit 1
             fi
           fi
 

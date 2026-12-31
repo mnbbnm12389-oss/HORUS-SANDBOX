@@ -225,25 +225,30 @@ Further physical-device testing and compatibility validation are required before
 ## Download and Install HORUS SANDBOX
 
 1. Open the repository's **Releases** page on GitHub (`https://github.com/<owner>/<repo>/releases`).
-2. Select the **latest stable release** (development debug pre-releases are clearly marked as **Pre-release** for testing only).
-3. Download the `.apk` asset attached to the release (and optionally verify its **SHA-256 checksum** listed in the release notes).
+2. Select the **latest stable release**, or for testing before production signing keys are added, select the latest **Development Debug Pre-Release** (clearly labeled **Pre-release**).
+3. Download the `.apk` asset attached to the release (`horus-sandbox-<tag>.apk` for production or `horus-sandbox-<tag>-debug.apk` for development testing) and optionally verify its **SHA-256 checksum** listed in the release notes.
 4. Open the downloaded `.apk` on your Android phone to begin installation.
 5. Allow installation from your browser or file manager (**Install unknown apps**) if Android requests permission.
 6. Open **HORUS SANDBOX** and follow the initial setup instructions (including optional Managed Work Profile onboarding on supported devices).
 
-### Triggering a Release Manually (GitHub Actions)
+### Triggering a Release or Development Debug Build Manually (GitHub Actions)
 
 1. Open the **Actions** tab in the GitHub repository and select **HORUS SANDBOX APK Release**.
 2. Click **Run workflow**.
 3. Choose the **build_mode**:
-   - `release` — builds `:app:assembleRelease` and publishes a signed production APK directly to **GitHub Releases** (requires the signing secrets below).
-   - `development-debug` — builds `:app:assembleDebug` and publishes a clearly labeled debug pre-release for testing only.
-4. Optionally enter a **release_tag** (for example `v1.0.0`). Existing tags are rejected safely so unrelated releases are never overwritten.
-5. No APK is uploaded to GitHub Actions Artifacts; the APK is published directly to the Releases page.
+   - `development-debug` — builds `./gradlew :app:assembleDebug` using the repository's consistent `debug.keystore.base64` (`androiddebugkey`) and publishes a clearly labeled **Pre-release** directly on the **Releases** page for real-phone testing (no production secrets required).
+   - `release` — builds `./gradlew :app:assembleRelease` and publishes a production-signed APK directly to **GitHub Releases** (requires the signing secrets below; fails safely if secrets are missing).
+4. Optionally enter a **release_tag** (for example `v1.0.0` or `dev-test-1`). Existing tags are rejected safely so unrelated releases are never overwritten.
+5. **No Actions Artifacts are used:** the APK is uploaded directly to **GitHub Releases**, where it remains downloadable under **Assets**.
+
+### Development Debug vs. Production-Signed Releases
+
+- **Development Debug (`development-debug`)**: Signed with the project's shared `debug.keystore.base64` (`androiddebugkey`) so repeated test builds keep the same signing certificate and can update in place on a test phone. Intended for testing only and always marked as a **GitHub Pre-release**.
+- **Production Release (`release`)**: Signed with your private upload keystore (`upload` alias via GitHub Secrets) for distribution. Android requires uninstalling a `development-debug` build before installing a `release`-signed build (and vice versa) because their signing certificates differ.
 
 ### Required GitHub Secrets for Production Release Signing
 
-In **Settings → Secrets and variables → Actions**, add the following repository secrets using a consistent upload keystore (key alias `upload`) so users can upgrade without uninstalling:
+In **Settings → Secrets and variables → Actions**, add the following repository secrets using a consistent upload keystore (key alias `upload`) so production releases can upgrade in place without uninstalling:
 
 | Secret Name | Purpose |
 |---|---|
