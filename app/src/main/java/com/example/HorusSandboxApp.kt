@@ -4,6 +4,7 @@ import android.app.Application
 import android.content.Context
 import com.example.core.crypto.KeystoreVaultCipher
 import com.example.core.db.HorusDatabase
+import com.example.core.diagnostics.HorusStartupDiagnostics
 import com.example.core.prefs.HorusPreferencesRepository
 import com.example.core.repo.HorusCoreRepository
 import com.example.packageengine.PackageInspector
@@ -16,7 +17,7 @@ import com.example.security.VirtualRootManager
 import com.example.storage.HorusStorageManager
 
 class HorusContainer(context: Context) {
-  private val appContext = context.applicationContext
+  val appContext: Context = context.applicationContext
   val database: HorusDatabase = HorusDatabase.getInstance(appContext)
   val coreRepository: HorusCoreRepository = HorusCoreRepository(database)
   val preferencesRepository: HorusPreferencesRepository = HorusPreferencesRepository(appContext)
@@ -62,11 +63,38 @@ class HorusContainer(context: Context) {
 }
 
 class HorusSandboxApp : Application() {
-  lateinit var container: HorusContainer
+  @Volatile
+  var containerOrNull: HorusContainer? = null
     private set
+
+  @Volatile
+  var startupFailureSummary: String? = null
+    private set
+
+  internal var containerFactory: (Context) -> HorusContainer = ::HorusContainer
 
   override fun onCreate() {
     super.onCreate()
-    container = HorusContainer(this)
+    HorusStartupDiagnostics.installUncaughtExceptionHandler(this)
+    HorusStartupDiagnostics.recordMilestone(this, "APP_ON_CREATE_START")
+    ensureContainerInitialized()
+  }
+
+  fun ensureContainerInitialized(): HorusContainer? {
+    containerOrNull?.let { return it }
+    return synchronized(this) {
+      containerOrNull?.let { return@synchronized it }
+      HorusStartupDiagnostics.recordMilestone(this, "CONTAINER_INIT_START")
+      runCatching {
+        containerFactory(this)
+      }.onSuccess { created ->
+        containerOrNull = created
+        startupFailureSummary = null
+        HorusStartupDiagnostics.recordMilestone(this, "CONTAINER_INIT_READY")
+      }.onFailure { err ->
+        startupFailureSummary = HorusStartupDiagnostics.formatRedactedError(err)
+        HorusStartupDiagnostics.recordSubsystemFailure(this, "HorusContainer", err)
+      }.getOrNull()
+    }
   }
 }

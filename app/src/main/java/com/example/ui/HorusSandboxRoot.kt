@@ -191,6 +191,8 @@ fun HorusSandboxRoot(
           windows = desktopState.windows,
           launcherOpen = launcherOpen,
           focusedConsoleScreen = focusedConsoleScreen,
+          verifiedWorkProfilePackages = uiState.verifiedWorkProfilePackages,
+          appIcons = uiState.appIcons,
           onToggleLauncher = { launcherOpen = !launcherOpen },
           onTaskbarWindowClick = { win ->
             launcherOpen = false
@@ -252,6 +254,8 @@ fun HorusSandboxRoot(
         onUpdateAppPolicy = viewModel::updateAppSecurityPolicy,
         onClearSecurityLogs = viewModel::clearSecurityLogs,
         onLaunchHostApp = viewModel::launchHostApp,
+        onCloneHostApp = viewModel::cloneHostAppToWorkProfile,
+        onLaunchWorkProfileApp = viewModel::launchWorkProfileApp,
         onToggleRequireSignature = viewModel::setRequireTrustedSignature,
         onToggleAutoAudit = viewModel::setAutoAuditOnImport,
         onToggleCrossShare = viewModel::setAllowWorkProfileCrossShare,

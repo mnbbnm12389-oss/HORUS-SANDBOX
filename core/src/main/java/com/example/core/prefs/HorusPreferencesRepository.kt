@@ -2,26 +2,38 @@ package com.example.core.prefs
 
 import android.content.Context
 import androidx.datastore.core.DataStore
+import androidx.datastore.core.handlers.ReplaceFileCorruptionHandler
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.example.core.diagnostics.HorusStartupDiagnostics
 import com.example.core.model.AppDisplayPreference
 import com.example.core.model.DesktopOrientationPreference
 import com.example.core.model.PreferredWindowMode
 import com.example.core.model.SandboxSettingsState
 import com.example.core.model.VirtualDisplayProfileState
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import org.json.JSONObject
 
-private val Context.horusDataStore: DataStore<Preferences> by preferencesDataStore(name = "horus_sandbox_prefs")
+private val Context.horusDataStore: DataStore<Preferences> by preferencesDataStore(
+  name = "horus_sandbox_prefs",
+  corruptionHandler = HorusPreferencesRepository.createCorruptionHandler(),
+)
 
 class HorusPreferencesRepository(private val context: Context) {
+
+  companion object {
+    fun createCorruptionHandler(): ReplaceFileCorruptionHandler<Preferences> =
+      ReplaceFileCorruptionHandler { emptyPreferences() }
+  }
 
   private object Keys {
     val HOST_FILE_ACCESS = booleanPreferencesKey("host_file_access_enabled")
@@ -42,7 +54,12 @@ class HorusPreferencesRepository(private val context: Context) {
     val DESKTOP_PER_APP_PREFS_JSON = stringPreferencesKey("desktop_per_app_prefs_json")
   }
 
-  val settingsFlow: Flow<SandboxSettingsState> = context.horusDataStore.data.map { prefs ->
+  private val safePrefsData: Flow<Preferences> = context.horusDataStore.data.catch { err ->
+    HorusStartupDiagnostics.recordSubsystemFailure(context, "DataStore", err)
+    emit(emptyPreferences())
+  }
+
+  val settingsFlow: Flow<SandboxSettingsState> = safePrefsData.map { prefs ->
     SandboxSettingsState(
       hostFileAccessEnabled = prefs[Keys.HOST_FILE_ACCESS] ?: false,
       virtualRootMasterEnabled = prefs[Keys.VIRTUAL_ROOT_MASTER] ?: false,
@@ -53,7 +70,7 @@ class HorusPreferencesRepository(private val context: Context) {
     )
   }
 
-  val virtualDisplayProfileFlow: Flow<VirtualDisplayProfileState> = context.horusDataStore.data.map { prefs ->
+  val virtualDisplayProfileFlow: Flow<VirtualDisplayProfileState> = safePrefsData.map { prefs ->
     val orientation = runCatching {
       DesktopOrientationPreference.valueOf(prefs[Keys.DESKTOP_ORIENTATION] ?: DesktopOrientationPreference.AUTO.name)
     }.getOrDefault(DesktopOrientationPreference.AUTO)
@@ -69,7 +86,7 @@ class HorusPreferencesRepository(private val context: Context) {
     )
   }
 
-  val approvedHostTreeUriFlow: Flow<String?> = context.horusDataStore.data.map { prefs ->
+  val approvedHostTreeUriFlow: Flow<String?> = safePrefsData.map { prefs ->
     prefs[Keys.APPROVED_HOST_TREE_URI]
   }
 

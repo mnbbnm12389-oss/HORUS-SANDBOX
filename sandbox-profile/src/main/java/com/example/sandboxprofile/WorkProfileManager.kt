@@ -64,7 +64,9 @@ class WorkProfileManager(
     get() = ComponentName(context, HorusDeviceAdminReceiver::class.java)
 
   fun inspectProfileStatus(): WorkProfileStatus {
-    val supportsManaged = context.packageManager.hasSystemFeature(PackageManager.FEATURE_MANAGED_USERS)
+    val supportsManaged = runCatching {
+      context.packageManager.hasSystemFeature(PackageManager.FEATURE_MANAGED_USERS)
+    }.getOrDefault(false)
     val isAdmin = runCatching { dpm?.isAdminActive(adminComponent) ?: false }.getOrDefault(false)
     val isProfileOwner = runCatching { dpm?.isProfileOwnerApp(context.packageName) ?: false }.getOrDefault(false)
     val profiles = runCatching { userManager?.userProfiles.orEmpty() }.getOrDefault(emptyList())
@@ -272,6 +274,49 @@ class WorkProfileManager(
     }
   }
 
+  suspend fun installExistingHostPackage(packageName: String): Boolean = withContext(Dispatchers.IO) {
+    val status = inspectProfileStatus()
+    if (!status.isProfileOwner) return@withContext false
+    val policyDpm = dpm ?: return@withContext false
+
+    val directOk = runCatching {
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+        policyDpm.installExistingPackage(adminComponent, packageName)
+      } else {
+        false
+      }
+    }.getOrDefault(false)
+
+    if (directOk && verifyInstalledInWorkProfile(packageName)) {
+      coreRepository.logSecurityEvent(
+        category = SecurityCategory.PROFILE,
+        severity = SecuritySeverity.INFO,
+        packageName = packageName,
+        title = "Installed existing package into Work Profile",
+        detail = "Successfully installed $packageName into Managed Work Profile using DevicePolicyManager.installExistingPackage.",
+      )
+      return@withContext true
+    }
+
+    val systemOk = runCatching {
+      policyDpm.enableSystemApp(adminComponent, packageName)
+      true
+    }.getOrDefault(false)
+
+    if (systemOk && verifyInstalledInWorkProfile(packageName)) {
+      coreRepository.logSecurityEvent(
+        category = SecurityCategory.PROFILE,
+        severity = SecuritySeverity.INFO,
+        packageName = packageName,
+        title = "Enabled system package in Work Profile",
+        detail = "Successfully enabled system package $packageName inside Managed Work Profile.",
+      )
+      return@withContext true
+    }
+
+    false
+  }
+
   suspend fun removeManagedWorkProfile(): Boolean = withContext(Dispatchers.IO) {
     val status = inspectProfileStatus()
     if (!status.isProfileOwner) return@withContext false
@@ -289,7 +334,9 @@ class WorkProfileManager(
   }
 
   fun isFreeformWindowingSupported(): Boolean {
-    return context.packageManager.hasSystemFeature(PackageManager.FEATURE_FREEFORM_WINDOW_MANAGEMENT)
+    return runCatching {
+      context.packageManager.hasSystemFeature(PackageManager.FEATURE_FREEFORM_WINDOW_MANAGEMENT)
+    }.getOrDefault(false)
   }
 
   fun launchIsolatedPackage(packageName: String): Boolean {
@@ -353,6 +400,83 @@ class WorkProfileManager(
         launcherApps?.getActivityList(packageName, profile)?.isNotEmpty() == true
       }.getOrDefault(false)
     }
+  }
+
+  private fun getVerifiedWorkProfileHandles(): List<UserHandle> {
+    val status = inspectProfileStatus()
+    val myHandle = android.os.Process.myUserHandle()
+    val profiles = runCatching { userManager?.userProfiles.orEmpty() }.getOrDefault(emptyList())
+    if (status.isProfileOwner) {
+      return if (profiles.isEmpty()) listOf(myHandle) else profiles
+    }
+    return profiles.filter { it != myHandle }
+  }
+
+  fun verifyInstalledInWorkProfile(packageName: String): Boolean {
+    if (packageName.isBlank()) return false
+    val status = inspectProfileStatus()
+    val workHandles = getVerifiedWorkProfileHandles()
+    if (!status.isProfileOwner && workHandles.isEmpty()) return false
+
+    val viaLauncherApps = workHandles.any { handle ->
+      runCatching {
+        launcherApps?.getActivityList(packageName, handle)?.isNotEmpty() == true
+      }.getOrDefault(false)
+    }
+    if (viaLauncherApps) return true
+
+    if (status.isProfileOwner) {
+      return runCatching {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+          context.packageManager.getPackageInfo(packageName, PackageManager.PackageInfoFlags.of(0L))
+        } else {
+          @Suppress("DEPRECATION")
+          context.packageManager.getPackageInfo(packageName, 0)
+        }
+        true
+      }.getOrDefault(false)
+    }
+    return false
+  }
+
+  fun listVerifiedWorkProfilePackages(trackedPackages: Collection<String> = emptyList()): Set<String> {
+    val status = inspectProfileStatus()
+    val workHandles = getVerifiedWorkProfileHandles()
+    if (!status.isProfileOwner && workHandles.isEmpty()) return emptySet()
+
+    val found = linkedSetOf<String>()
+    workHandles.forEach { handle ->
+      runCatching {
+        launcherApps?.getActivityList(null, handle).orEmpty().forEach { info ->
+          val pkg = info.componentName.packageName
+          if (pkg != context.packageName) {
+            found += pkg
+          }
+        }
+      }
+    }
+    trackedPackages.forEach { pkg ->
+      if (pkg != context.packageName && verifyInstalledInWorkProfile(pkg)) {
+        found += pkg
+      }
+    }
+    return found
+  }
+
+  fun loadWorkProfileAppIconDrawable(packageName: String): android.graphics.drawable.Drawable? {
+    if (!verifyInstalledInWorkProfile(packageName)) return null
+    val status = inspectProfileStatus()
+    val workHandles = getVerifiedWorkProfileHandles()
+    for (handle in workHandles) {
+      val icon = runCatching {
+        launcherApps?.getActivityList(packageName, handle)?.firstOrNull()?.getIcon(0)
+      }.getOrNull()
+      if (icon != null) return icon
+    }
+    if (status.isProfileOwner) {
+      return runCatching { context.packageManager.getApplicationIcon(packageName) }.getOrNull()
+    }
+    return null
   }
 }
 

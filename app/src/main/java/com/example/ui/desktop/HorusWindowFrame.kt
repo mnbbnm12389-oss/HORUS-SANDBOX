@@ -37,6 +37,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
@@ -49,6 +50,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import com.example.core.model.WindowDisplayState
 import com.example.sandboxprofile.desktop.DesktopWindowRecord
+import com.example.ui.components.HorusBadgedAppIcon
 import com.example.ui.theme.HorusAmber
 import com.example.ui.theme.HorusCrimson
 import com.example.ui.theme.HorusObsidian
@@ -70,6 +72,8 @@ fun HorusWindowFrame(
   onToggleMaximize: () -> Unit,
   onClose: () -> Unit,
   modifier: Modifier = Modifier,
+  appIcon: ImageBitmap? = null,
+  showWorkProfileBadge: Boolean = false,
   content: @Composable () -> Unit,
 ) {
   val baseDensity = LocalDensity.current
@@ -135,11 +139,15 @@ fun HorusWindowFrame(
             .testTag("window_titlebar_${window.windowId}"),
           verticalAlignment = Alignment.CenterVertically,
         ) {
-          Icon(
-            imageVector = icon,
-            contentDescription = window.title,
-            tint = if (window.isFocused) HorusAmber else MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.size(18.dp),
+          HorusBadgedAppIcon(
+            packageName = window.appId,
+            displayName = window.title,
+            appIcon = appIcon,
+            fallbackIcon = icon,
+            showWorkProfileBadge = showWorkProfileBadge,
+            iconSize = 24.dp,
+            fallbackTint = if (window.isFocused) HorusAmber else MaterialTheme.colorScheme.onSurfaceVariant,
+            badgeTestTag = "window_title_badge_${window.windowId}",
           )
           Spacer(Modifier.width(8.dp))
           Column(modifier = Modifier.weight(1f)) {

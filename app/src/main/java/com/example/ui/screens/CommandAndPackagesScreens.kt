@@ -63,6 +63,7 @@ import com.example.core.model.SandboxInstallState
 import com.example.core.model.SignatureTrustStatus
 import com.example.sandboxprofile.ProfileCapabilityState
 import com.example.ui.HorusUiState
+import com.example.ui.components.HorusBadgedAppIcon
 import com.example.ui.components.HorusEmptyState
 import com.example.ui.components.HorusMetricTile
 import com.example.ui.components.HorusNoticeBanner
@@ -157,6 +158,17 @@ fun HomeDashboardScreen(
             )
           }
         }
+      }
+    }
+
+    if (state.startupWarnings.isNotEmpty()) {
+      item {
+        HorusNoticeBanner(
+          title = "Startup Subsystem Warnings (${state.startupWarnings.size})",
+          message = state.startupWarnings.joinToString("\n") { "• ${it.subsystem}: ${it.summary}" },
+          tone = HorusTone.AMBER,
+          modifier = Modifier.testTag("startup_warnings_banner"),
+        )
       }
     }
 
@@ -316,8 +328,14 @@ fun ApplicationManagerScreen(
       }
     } else {
       items(state.apps, key = { it.packageName }) { app ->
-        val installState = runCatching { SandboxInstallState.valueOf(app.installState) }
-          .getOrDefault(SandboxInstallState.STAGED)
+        val isVerifiedInProfile = state.isVerifiedInWorkProfile(app.packageName)
+        val installState = if (isVerifiedInProfile) {
+          SandboxInstallState.WORK_PROFILE_INSTALLED
+        } else {
+          runCatching { SandboxInstallState.valueOf(app.installState) }
+            .getOrDefault(SandboxInstallState.STAGED)
+            .let { if (it == SandboxInstallState.WORK_PROFILE_INSTALLED) SandboxInstallState.STAGED else it }
+        }
         val tone = when (installState) {
           SandboxInstallState.WORK_PROFILE_INSTALLED -> HorusTone.EMERALD
           SandboxInstallState.PENDING_INSTALL -> HorusTone.CYAN
@@ -327,9 +345,17 @@ fun ApplicationManagerScreen(
         HorusPanel(modifier = Modifier.testTag("app_card_${app.packageName}")) {
           Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.Top,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalAlignment = Alignment.CenterVertically,
           ) {
+            HorusBadgedAppIcon(
+              packageName = app.packageName,
+              displayName = app.displayName,
+              appIcon = state.appIcons[app.packageName],
+              showWorkProfileBadge = isVerifiedInProfile,
+              iconSize = 48.dp,
+              badgeTestTag = "app_manager_badge_${app.packageName}",
+            )
             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
               Text(app.displayName, style = MaterialTheme.typography.titleLarge)
               Text(
@@ -585,9 +611,17 @@ fun CloneManagerScreen(
         HorusPanel {
           Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
             verticalAlignment = Alignment.CenterVertically,
           ) {
+            HorusBadgedAppIcon(
+              packageName = app.packageName,
+              displayName = app.displayName,
+              appIcon = state.appIcons[app.packageName],
+              showWorkProfileBadge = state.isVerifiedInWorkProfile(app.packageName),
+              iconSize = 44.dp,
+              badgeTestTag = "clone_manager_badge_${app.packageName}",
+            )
             Column(modifier = Modifier.weight(1f)) {
               Text(app.displayName, style = MaterialTheme.typography.titleMedium)
               Text(app.packageName, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)

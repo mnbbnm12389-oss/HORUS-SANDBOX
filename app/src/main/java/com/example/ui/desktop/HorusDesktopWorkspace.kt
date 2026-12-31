@@ -26,8 +26,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -59,6 +61,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
@@ -77,6 +80,7 @@ import com.example.sandboxprofile.desktop.DesktopWindowRecord
 import com.example.storage.VaultFileEntry
 import com.example.storage.VaultZone
 import com.example.ui.HorusUiState
+import com.example.ui.components.HorusBadgedAppIcon
 import com.example.ui.navigation.HorusScreen
 import com.example.ui.screens.ApplicationManagerScreen
 import com.example.ui.screens.BackupRestoreScreen
@@ -242,6 +246,8 @@ fun HorusDesktopWorkspace(
   onUpdateAppPolicy: (String, Boolean, String, Boolean) -> Unit,
   onClearSecurityLogs: () -> Unit,
   onLaunchHostApp: (String) -> Unit,
+  onCloneHostApp: (String) -> Unit = {},
+  onLaunchWorkProfileApp: (String) -> Unit = {},
   onToggleRequireSignature: (Boolean) -> Unit,
   onToggleAutoAudit: (Boolean) -> Unit,
   onToggleCrossShare: (Boolean) -> Unit,
@@ -344,6 +350,15 @@ fun HorusDesktopWorkspace(
           onClick = { onOpenDesktopTool(DesktopToolIds.DESKTOP_SETTINGS, "Desktop Settings") },
           testTag = "desktop_shortcut_display",
         )
+        state.apps.take(8).forEach { app ->
+          val verifiedInProfile = state.isVerifiedInWorkProfile(app.packageName)
+          DesktopAppShortcutIcon(
+            app = app,
+            appIcon = state.appIcons[app.packageName],
+            showWorkProfileBadge = verifiedInProfile,
+            onClick = { onOpenAppCompanion(app, false) },
+          )
+        }
       }
     }
 
@@ -361,11 +376,15 @@ fun HorusDesktopWorkspace(
         val perAppScale = state.displayProfile.perAppPreferences[win.appId]?.uiScale ?: 1.0f
         val effectiveScale = (state.displayProfile.densityScale * perAppScale).coerceIn(0.75f, 1.5f)
         val icon = resolveWindowIcon(win)
+        val isVerifiedWinApp = win.presentationKind == WindowPresentationKind.WORK_PROFILE_COMPANION &&
+          state.isVerifiedInWorkProfile(win.appId)
         HorusWindowFrame(
           window = win,
           icon = icon,
           zIndexValue = (idx + 1).toFloat(),
           contentScale = effectiveScale,
+          appIcon = state.appIcons[win.appId],
+          showWorkProfileBadge = isVerifiedWinApp,
           onFocus = { onFocusWindow(win.windowId) },
           onMoveByDp = { dx, dy -> onMoveWindow(win.windowId, dx, dy) },
           onResizeByDp = { dw, dh -> onResizeWindow(win.windowId, dw, dh) },
@@ -409,6 +428,8 @@ fun HorusDesktopWorkspace(
             onUpdateAppPolicy = onUpdateAppPolicy,
             onClearSecurityLogs = onClearSecurityLogs,
             onLaunchHostApp = onLaunchHostApp,
+            onCloneHostApp = onCloneHostApp,
+            onLaunchWorkProfileApp = onLaunchWorkProfileApp,
             onToggleRequireSignature = onToggleRequireSignature,
             onToggleAutoAudit = onToggleAutoAudit,
             onToggleCrossShare = onToggleCrossShare,
@@ -423,6 +444,8 @@ fun HorusDesktopWorkspace(
     }
 
     // Floating Application Launcher overlay
+    val safeLauncherMaxH = maxHeight.coerceAtLeast(1.dp)
+    val safeLauncherMinH = minOf(180.dp, safeLauncherMaxH)
     AnimatedVisibility(
       visible = launcherOpen,
       enter = fadeIn() + slideInVertically { it / 3 },
@@ -431,7 +454,7 @@ fun HorusDesktopWorkspace(
         .align(Alignment.BottomStart)
         .padding(12.dp)
         .widthIn(max = 520.dp)
-        .height((maxHeight * 0.82f).coerceIn(180.dp, maxHeight)),
+        .height((maxHeight * 0.82f).coerceIn(safeLauncherMinH, safeLauncherMaxH)),
     ) {
       ApplicationLauncherOverlay(
         state = state,
@@ -479,6 +502,46 @@ private fun DesktopShortcutIcon(
 }
 
 @Composable
+private fun DesktopAppShortcutIcon(
+  app: SandboxAppEntity,
+  appIcon: ImageBitmap?,
+  showWorkProfileBadge: Boolean,
+  onClick: () -> Unit,
+) {
+  Surface(
+    modifier = Modifier
+      .width(88.dp)
+      .clickable(onClick = onClick)
+      .testTag("desktop_app_shortcut_${app.packageName}"),
+    shape = RoundedCornerShape(14.dp),
+    color = HorusSlateDeep.copy(alpha = 0.78f),
+    border = BorderStroke(1.dp, HorusSlateBorder),
+  ) {
+    Column(
+      modifier = Modifier.padding(horizontal = 8.dp, vertical = 10.dp),
+      horizontalAlignment = Alignment.CenterHorizontally,
+      verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+      HorusBadgedAppIcon(
+        packageName = app.packageName,
+        displayName = app.displayName,
+        appIcon = appIcon,
+        showWorkProfileBadge = showWorkProfileBadge,
+        iconSize = 44.dp,
+        badgeTestTag = "desktop_shortcut_badge_${app.packageName}",
+      )
+      Text(
+        text = app.displayName,
+        style = MaterialTheme.typography.labelSmall,
+        color = MaterialTheme.colorScheme.onBackground,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+      )
+    }
+  }
+}
+
+@Composable
 fun HorusInternalTaskbar(
   windows: List<DesktopWindowRecord>,
   launcherOpen: Boolean,
@@ -487,6 +550,8 @@ fun HorusInternalTaskbar(
   onTaskbarWindowClick: (DesktopWindowRecord) -> Unit,
   onQuickConsoleClick: (HorusScreen) -> Unit,
   modifier: Modifier = Modifier,
+  verifiedWorkProfilePackages: Set<String> = emptySet(),
+  appIcons: Map<String, ImageBitmap> = emptyMap(),
 ) {
   Surface(
     modifier = modifier
@@ -534,12 +599,13 @@ fun HorusInternalTaskbar(
         }
 
         // Active & minimized window task pills
-        LazyRow(
-          modifier = Modifier.weight(1f),
+        Row(
+          modifier = Modifier
+            .weight(1f)
+            .horizontalScroll(rememberScrollState()),
           horizontalArrangement = Arrangement.spacedBy(6.dp),
-          contentPadding = PaddingValues(horizontal = 2.dp),
         ) {
-          items(windows, key = { it.windowId }) { win ->
+          windows.forEach { win ->
             val isMinimized = win.windowState == WindowDisplayState.MINIMIZED
             val dotColor = when {
               win.isFocused -> HorusEmerald
@@ -563,13 +629,25 @@ fun HorusInternalTaskbar(
               ),
             ) {
               Row(
-                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
               ) {
+                val isVerifiedWorkApp = win.presentationKind == WindowPresentationKind.WORK_PROFILE_COMPANION &&
+                  win.appId in verifiedWorkProfilePackages
+                HorusBadgedAppIcon(
+                  packageName = win.appId,
+                  displayName = win.title,
+                  appIcon = appIcons[win.appId],
+                  fallbackIcon = resolveWindowIcon(win),
+                  showWorkProfileBadge = isVerifiedWorkApp,
+                  iconSize = 24.dp,
+                  fallbackTint = if (win.isFocused) HorusAmber else dotColor,
+                  badgeTestTag = "taskbar_badge_${win.appId}",
+                )
                 Box(
                   modifier = Modifier
-                    .size(7.dp)
+                    .size(6.dp)
                     .background(dotColor, CircleShape),
                 )
                 Text(
@@ -647,6 +725,8 @@ private fun WindowBodyRouter(
   onUpdateAppPolicy: (String, Boolean, String, Boolean) -> Unit,
   onClearSecurityLogs: () -> Unit,
   onLaunchHostApp: (String) -> Unit,
+  onCloneHostApp: (String) -> Unit,
+  onLaunchWorkProfileApp: (String) -> Unit,
   onToggleRequireSignature: (Boolean) -> Unit,
   onToggleAutoAudit: (Boolean) -> Unit,
   onToggleCrossShare: (Boolean) -> Unit,
@@ -741,6 +821,8 @@ private fun WindowBodyRouter(
           HorusScreen.HOST_APPLICATIONS -> HostApplicationsScreen(
             state = state,
             onLaunchHostApp = onLaunchHostApp,
+            onCloneHostApp = onCloneHostApp,
+            onLaunchWorkProfileApp = onLaunchWorkProfileApp,
           )
           HorusScreen.SETTINGS -> SettingsScreen(
             state = state,

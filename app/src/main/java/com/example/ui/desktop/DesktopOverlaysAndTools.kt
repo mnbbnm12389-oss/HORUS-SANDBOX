@@ -4,6 +4,8 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -59,6 +61,7 @@ import com.example.sandboxprofile.ProfileCapabilityState
 import com.example.sandboxprofile.desktop.AppInstanceRecord
 import com.example.sandboxprofile.desktop.DesktopWorkspaceState
 import com.example.ui.HorusUiState
+import com.example.ui.components.HorusBadgedAppIcon
 import com.example.ui.components.HorusEmptyState
 import com.example.ui.components.HorusNoticeBanner
 import com.example.ui.components.HorusPanel
@@ -169,20 +172,77 @@ fun ApplicationLauncherOverlay(
             Spacer(Modifier.height(4.dp))
             Text("Work Profile & Vault Applications", style = MaterialTheme.typography.titleMedium, color = HorusAmber)
           }
+          item {
+            @OptIn(ExperimentalLayoutApi::class)
+            FlowRow(
+              horizontalArrangement = Arrangement.spacedBy(10.dp),
+              verticalArrangement = Arrangement.spacedBy(10.dp),
+              modifier = Modifier
+                .fillMaxWidth()
+                .testTag("launcher_app_grid"),
+            ) {
+              state.apps.forEach { app ->
+                val isVerified = state.isVerifiedInWorkProfile(app.packageName)
+                Surface(
+                  modifier = Modifier
+                    .width(96.dp)
+                    .clickable {
+                      onOpenAppCompanion(app, false)
+                      onDismiss()
+                    }
+                    .testTag("launcher_grid_tile_${app.packageName}"),
+                  shape = RoundedCornerShape(14.dp),
+                  color = HorusSlateElevated,
+                  border = BorderStroke(1.dp, HorusSlateBorder),
+                ) {
+                  Column(
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 10.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                  ) {
+                    HorusBadgedAppIcon(
+                      packageName = app.packageName,
+                      displayName = app.displayName,
+                      appIcon = state.appIcons[app.packageName],
+                      showWorkProfileBadge = isVerified,
+                      iconSize = 44.dp,
+                      badgeTestTag = "launcher_app_badge_${app.packageName}",
+                    )
+                    Text(
+                      text = app.displayName,
+                      style = MaterialTheme.typography.labelSmall,
+                      color = MaterialTheme.colorScheme.onBackground,
+                      maxLines = 1,
+                      overflow = TextOverflow.Ellipsis,
+                    )
+                  }
+                }
+              }
+            }
+          }
           items(state.apps, key = { "launcher_${it.packageName}" }) { app ->
+            val isVerified = state.isVerifiedInWorkProfile(app.packageName)
             HorusPanel {
               Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
                 verticalAlignment = Alignment.CenterVertically,
               ) {
+                HorusBadgedAppIcon(
+                  packageName = app.packageName,
+                  displayName = app.displayName,
+                  appIcon = state.appIcons[app.packageName],
+                  showWorkProfileBadge = isVerified,
+                  iconSize = 44.dp,
+                  badgeTestTag = "launcher_list_badge_${app.packageName}",
+                )
                 Column(modifier = Modifier.weight(1f)) {
                   Text(app.displayName, style = MaterialTheme.typography.titleMedium)
                   Text(app.packageName, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 HorusStatusBadge(
-                  label = app.installState,
-                  tone = if (app.installState == SandboxInstallState.WORK_PROFILE_INSTALLED.name) HorusTone.EMERALD else HorusTone.AMBER,
+                  label = if (isVerified) SandboxInstallState.WORK_PROFILE_INSTALLED.name else app.installState,
+                  tone = if (isVerified) HorusTone.EMERALD else HorusTone.AMBER,
                 )
               }
               Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
@@ -282,9 +342,18 @@ fun ApplicationLauncherOverlay(
             ) {
               Row(
                 modifier = Modifier.padding(12.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
                 verticalAlignment = Alignment.CenterVertically,
               ) {
+                HorusBadgedAppIcon(
+                  packageName = hostApp.packageName,
+                  displayName = hostApp.label,
+                  appIcon = state.appIcons[hostApp.packageName],
+                  fallbackIcon = Icons.Filled.Apps,
+                  showWorkProfileBadge = false,
+                  iconSize = 36.dp,
+                  badgeTestTag = "host_launcher_badge_${hostApp.packageName}",
+                )
                 Column(modifier = Modifier.weight(1f)) {
                   Text(hostApp.label, style = MaterialTheme.typography.bodyLarge)
                   Text(hostApp.packageName, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -700,16 +769,27 @@ fun WorkProfileCompanionContent(
       HorusPanel {
         Row(
           modifier = Modifier.fillMaxWidth(),
-          horizontalArrangement = Arrangement.SpaceBetween,
+          horizontalArrangement = Arrangement.spacedBy(12.dp),
           verticalAlignment = Alignment.CenterVertically,
         ) {
+          val isVerifiedCompanion = app != null && state.isVerifiedInWorkProfile(app.packageName)
+          if (app != null) {
+            HorusBadgedAppIcon(
+              packageName = app.packageName,
+              displayName = app.displayName,
+              appIcon = state.appIcons[app.packageName],
+              showWorkProfileBadge = isVerifiedCompanion,
+              iconSize = 44.dp,
+              badgeTestTag = "companion_app_badge_${app.packageName}",
+            )
+          }
           Column(modifier = Modifier.weight(1f)) {
             Text(app?.displayName ?: "Sandboxed Package", style = MaterialTheme.typography.titleLarge)
             Text(app?.packageName ?: "Unknown package", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
           }
           HorusStatusBadge(
-            label = app?.installState ?: "STAGED",
-            tone = if (app?.installState == SandboxInstallState.WORK_PROFILE_INSTALLED.name) HorusTone.EMERALD else HorusTone.AMBER,
+            label = if (isVerifiedCompanion) SandboxInstallState.WORK_PROFILE_INSTALLED.name else (app?.installState ?: "STAGED"),
+            tone = if (isVerifiedCompanion) HorusTone.EMERALD else HorusTone.AMBER,
           )
         }
         Text(

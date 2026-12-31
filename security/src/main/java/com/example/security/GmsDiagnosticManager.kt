@@ -98,41 +98,45 @@ class GmsDiagnosticManager(
       checkedAt = System.currentTimeMillis(),
     )
 
-    val snapshotFile = storageManager.resolveSafeZoneFile(VaultZone.GOOGLE_SERVICES, "gms_diagnostics.json")
-    snapshotFile.writeText(
-      JSONObject().apply {
-        put("checkedAt", report.checkedAt)
-        put("gmsDetected", report.gmsDetected)
-        put("gmsOperational", report.gmsOperational)
-        put("googleAuthAvailable", report.googleAuthAvailable)
-        put("playStoreAvailable", report.playStoreAvailable)
-        put("playIntegrityPreconditionsMet", report.playIntegrityPreconditionsMet)
-        put("notificationsEnabled", report.notificationsEnabled)
-        put("userProfilesCount", report.userProfilesCount)
-        put("components", JSONArray().apply {
-          report.components.forEach { c ->
-            put(JSONObject().apply {
-              put("packageName", c.packageName)
-              put("installed", c.installed)
-              put("enabled", c.enabled)
-              put("versionName", c.versionName)
-              put("versionCode", c.versionCode)
-              put("signerSha256", c.signerSha256)
-              put("installerPackage", c.installerPackage ?: "unknown")
-            })
-          }
-        })
-      }.toString(2),
-    )
+    runCatching {
+      val snapshotFile = storageManager.resolveSafeZoneFile(VaultZone.GOOGLE_SERVICES, "gms_diagnostics.json")
+      snapshotFile.writeText(
+        JSONObject().apply {
+          put("checkedAt", report.checkedAt)
+          put("gmsDetected", report.gmsDetected)
+          put("gmsOperational", report.gmsOperational)
+          put("googleAuthAvailable", report.googleAuthAvailable)
+          put("playStoreAvailable", report.playStoreAvailable)
+          put("playIntegrityPreconditionsMet", report.playIntegrityPreconditionsMet)
+          put("notificationsEnabled", report.notificationsEnabled)
+          put("userProfilesCount", report.userProfilesCount)
+          put("components", JSONArray().apply {
+            report.components.forEach { c ->
+              put(JSONObject().apply {
+                put("packageName", c.packageName)
+                put("installed", c.installed)
+                put("enabled", c.enabled)
+                put("versionName", c.versionName)
+                put("versionCode", c.versionCode)
+                put("signerSha256", c.signerSha256)
+                put("installerPackage", c.installerPackage ?: "unknown")
+              })
+            }
+          })
+        }.toString(2),
+      )
+    }
 
     val installedCount = checks.count { it.installed }
-    coreRepository.logSecurityEvent(
-      category = SecurityCategory.GMS,
-      severity = SecuritySeverity.INFO,
-      packageName = null,
-      title = "Google Services diagnostics complete",
-      detail = "Detected=$gmsDetected, Operational=$gmsOperational, Auth=$googleAuthAvailable, PlayStore=$playStoreAvailable ($installedCount/${checks.size} packages).",
-    )
+    runCatching {
+      coreRepository.logSecurityEvent(
+        category = SecurityCategory.GMS,
+        severity = SecuritySeverity.INFO,
+        packageName = null,
+        title = "Google Services diagnostics complete",
+        detail = "Detected=$gmsDetected, Operational=$gmsOperational, Auth=$googleAuthAvailable, PlayStore=$playStoreAvailable ($installedCount/${checks.size} packages).",
+      )
+    }
     report
   }
 

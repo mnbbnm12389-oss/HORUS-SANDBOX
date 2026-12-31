@@ -131,4 +131,27 @@ class WorkProfileSecurityBoundaryTest {
     val unsignedOutcome = manager.installIntoIsolatedProfile("com.unsigned.pkg", context.filesDir.absolutePath)
     assertTrue(unsignedOutcome is IsolatedInstallOutcome.VerificationFailed)
   }
+
+  @Test
+  fun `verifyInstalledInWorkProfile returns false when not profile owner and checks actual package when owner`() = runTest {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    val db = HorusDatabase.createInMemory(context)
+    val repo = HorusCoreRepository(db)
+    val prefs = HorusPreferencesRepository(context)
+    val manager = WorkProfileManager(context, repo, prefs)
+
+    // Host-only / unprovisioned: even an installed package or staged package must NOT report as Work Profile installed
+    assertFalse(manager.verifyInstalledInWorkProfile(context.packageName))
+    assertFalse(manager.verifyInstalledInWorkProfile("com.nonexistent.staged"))
+    assertTrue(manager.listVerifiedWorkProfilePackages(listOf("com.nonexistent.staged")).isEmpty())
+
+    // Activate Profile Owner: only actually installed packages inside Work Profile verify true; arbitrary ones remain false
+    val dpm = context.getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager
+    val shadowDpm = Shadows.shadowOf(dpm)
+    shadowDpm.setActiveAdmin(manager.adminComponent)
+    shadowDpm.setProfileOwner(manager.adminComponent)
+
+    assertFalse(manager.verifyInstalledInWorkProfile("com.staged.only.not.installed"))
+    assertTrue(manager.verifyInstalledInWorkProfile(context.packageName))
+  }
 }

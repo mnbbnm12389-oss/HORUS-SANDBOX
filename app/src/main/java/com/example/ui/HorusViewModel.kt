@@ -1,6 +1,7 @@
 package com.example.ui
 
 import android.net.Uri
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
@@ -11,6 +12,8 @@ import com.example.core.db.BackupRecordEntity
 import com.example.core.db.SandboxAppEntity
 import com.example.core.db.SecurityEventEntity
 import com.example.core.db.VirtualRootRuleEntity
+import com.example.core.diagnostics.HorusStartupDiagnostics
+import com.example.core.diagnostics.StartupWarningItem
 import com.example.core.model.AppDisplayPreference
 import com.example.core.model.AppProcessState
 import com.example.core.model.DesktopOrientationPreference
@@ -22,8 +25,10 @@ import com.example.core.model.VirtualDisplayProfileState
 import com.example.core.model.VirtualRootPolicy
 import com.example.core.model.WindowPresentationKind
 import com.example.packageengine.PackageInspectionReport
+import com.example.sandboxprofile.CloneInstallState
 import com.example.sandboxprofile.HostAppInfo
 import com.example.sandboxprofile.IsolatedInstallOutcome
+import com.example.sandboxprofile.ProfileCapabilityState
 import com.example.sandboxprofile.WorkProfileStatus
 import com.example.sandboxprofile.desktop.DesktopWorkspaceState
 import com.example.sandboxprofile.desktop.HorusWindowManager
@@ -33,18 +38,23 @@ import com.example.storage.HostAccessResult
 import com.example.storage.VaultFileEntry
 import com.example.storage.VaultZone
 import com.example.storage.VaultZoneUsage
+import com.example.ui.components.HorusAppIconResolver
 import com.example.ui.desktop.DesktopToolIds
 import com.example.ui.navigation.HorusScreen
 import java.io.File
+import kotlinx.coroutines.CoroutineExceptionHandler
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 data class HorusUiState(
   val settings: SandboxSettingsState = SandboxSettingsState(),
@@ -66,7 +76,13 @@ data class HorusUiState(
   val hostApps: List<HostAppInfo> = emptyList(),
   val keystoreStatus: KeystoreStatus? = null,
   val lastVirtualSuDecision: VirtualSuDecision? = null,
-)
+  val startupWarnings: List<StartupWarningItem> = emptyList(),
+  val verifiedWorkProfilePackages: Set<String> = emptySet(),
+  val appIcons: Map<String, ImageBitmap> = emptyMap(),
+  val cloneStates: Map<String, CloneInstallState> = emptyMap(),
+) {
+  fun isVerifiedInWorkProfile(packageName: String): Boolean = packageName in verifiedWorkProfilePackages
+}
 
 class HorusViewModel(
   private val container: HorusContainer,
@@ -87,9 +103,25 @@ class HorusViewModel(
   private val _hostApps = MutableStateFlow<List<HostAppInfo>>(emptyList())
   private val _keystoreStatus = MutableStateFlow<KeystoreStatus?>(null)
   private val _lastVirtualSuDecision = MutableStateFlow<VirtualSuDecision?>(null)
+  private val _startupWarnings = MutableStateFlow<List<StartupWarningItem>>(emptyList())
+  private val _verifiedWorkProfilePackages = MutableStateFlow<Set<String>>(emptySet())
+  private val _appIcons = MutableStateFlow<Map<String, ImageBitmap>>(emptyMap())
+  private val _cloneStates = MutableStateFlow<Map<String, CloneInstallState>>(emptyMap())
 
   private val _messages = MutableSharedFlow<String>(extraBufferCapacity = 8)
   val messages: SharedFlow<String> = _messages.asSharedFlow()
+
+  private val vmExceptionHandler = CoroutineExceptionHandler { _, throwable ->
+    HorusStartupDiagnostics.recordSubsystemFailure(container.appContext, "ViewModelCoroutine", throwable)
+    val summary = HorusStartupDiagnostics.formatRedactedError(throwable)
+    _startupWarnings.value = (_startupWarnings.value + StartupWarningItem("Workspace", summary)).takeLast(10)
+    windowManager.pushNotification(
+      title = "Subsystem Warning Captured",
+      message = summary,
+      severity = SecuritySeverity.WARNING,
+    )
+    _messages.tryEmit("Subsystem warning: $summary")
+  }
 
   private var lastPhysicalWidthDp: Float = 412f
   private var lastPhysicalHeightDp: Float = 740f
@@ -111,6 +143,8 @@ class HorusViewModel(
     _hostApps,
     _keystoreStatus,
     _lastVirtualSuDecision,
+    _startupWarnings,
+    _cloneStates,
   ) { arr ->
     @Suppress("UNCHECKED_CAST")
     DiagnosticsPart(
@@ -120,23 +154,48 @@ class HorusViewModel(
       hostApps = arr[3] as List<HostAppInfo>,
       keystoreStatus = arr[4] as KeystoreStatus?,
       lastSu = arr[5] as VirtualSuDecision?,
+      startupWarnings = arr[6] as List<StartupWarningItem>,
+      cloneStates = arr[7] as Map<String, CloneInstallState>,
     )
   }
 
   private val desktopPartFlow = combine(
-    container.preferencesRepository.virtualDisplayProfileFlow,
+    container.preferencesRepository.virtualDisplayProfileFlow.catch { err ->
+      HorusStartupDiagnostics.recordSubsystemFailure(container.appContext, "DisplayProfileFlow", err)
+      emit(VirtualDisplayProfileState())
+    },
     windowManager.state,
-  ) { displayProfile, desktopState ->
-    displayProfile to desktopState
+    _verifiedWorkProfilePackages,
+    _appIcons,
+  ) { displayProfile, desktopState, verifiedPkgs, icons ->
+    DesktopIdentityPart(displayProfile, desktopState, verifiedPkgs, icons)
   }
 
   private val coreDataFlow = combine(
-    container.preferencesRepository.settingsFlow,
-    container.coreRepository.appsFlow,
-    container.coreRepository.eventsFlow,
-    container.coreRepository.rootRulesFlow,
-    container.coreRepository.appPoliciesFlow,
-    container.coreRepository.backupsFlow,
+    container.preferencesRepository.settingsFlow.catch { err ->
+      HorusStartupDiagnostics.recordSubsystemFailure(container.appContext, "SettingsFlow", err)
+      emit(SandboxSettingsState())
+    },
+    container.coreRepository.appsFlow.catch { err ->
+      HorusStartupDiagnostics.recordSubsystemFailure(container.appContext, "RoomAppsFlow", err)
+      emit(emptyList())
+    },
+    container.coreRepository.eventsFlow.catch { err ->
+      HorusStartupDiagnostics.recordSubsystemFailure(container.appContext, "RoomEventsFlow", err)
+      emit(emptyList())
+    },
+    container.coreRepository.rootRulesFlow.catch { err ->
+      HorusStartupDiagnostics.recordSubsystemFailure(container.appContext, "RoomRootRulesFlow", err)
+      emit(emptyList())
+    },
+    container.coreRepository.appPoliciesFlow.catch { err ->
+      HorusStartupDiagnostics.recordSubsystemFailure(container.appContext, "RoomPoliciesFlow", err)
+      emit(emptyList())
+    },
+    container.coreRepository.backupsFlow.catch { err ->
+      HorusStartupDiagnostics.recordSubsystemFailure(container.appContext, "RoomBackupsFlow", err)
+      emit(emptyList())
+    },
   ) { arr ->
     @Suppress("UNCHECKED_CAST")
     CoreDataPart(
@@ -154,11 +213,11 @@ class HorusViewModel(
     runtimePartFlow,
     diagnosticsPartFlow,
     desktopPartFlow,
-  ) { core, rt, diag, (displayProfile, desktopState) ->
+  ) { core, rt, diag, desktopIdentity ->
     HorusUiState(
       settings = core.settings,
-      displayProfile = displayProfile,
-      desktopState = desktopState,
+      displayProfile = desktopIdentity.displayProfile,
+      desktopState = desktopIdentity.desktopState,
       apps = core.apps,
       securityEvents = core.events,
       virtualRootRules = core.rules,
@@ -175,7 +234,14 @@ class HorusViewModel(
       hostApps = diag.hostApps,
       keystoreStatus = diag.keystoreStatus,
       lastVirtualSuDecision = diag.lastSu,
+      startupWarnings = diag.startupWarnings,
+      verifiedWorkProfilePackages = desktopIdentity.verifiedWorkProfilePackages,
+      appIcons = desktopIdentity.appIcons,
+      cloneStates = diag.cloneStates,
     )
+  }.catch { err ->
+    HorusStartupDiagnostics.recordSubsystemFailure(container.appContext, "UiStateCombine", err)
+    emit(HorusUiState(desktopState = windowManager.state.value))
   }.stateIn(
     scope = viewModelScope,
     started = SharingStarted.WhileSubscribed(5000),
@@ -183,30 +249,141 @@ class HorusViewModel(
   )
 
   init {
-    if (windowManager.state.value.windows.isEmpty()) {
-      openConsoleWindow(HorusScreen.HOME_DASHBOARD, allowNewInstance = false)
-      windowManager.pushNotification(
-        title = "HORUS Virtual Desktop Ready",
-        message = if (windowManager.state.value.nativeFreeformSupported) {
-          "Native Android freeform windowing detected; Work Profile launches pass window bounds."
-        } else {
-          "Using adaptive Compose multi-window engine; external Work Profile apps launch via Managed Profile OS tasks."
-        },
-        severity = SecuritySeverity.INFO,
-      )
+    HorusStartupDiagnostics.recordMilestone(container.appContext, "VIEWMODEL_INIT_START")
+    runCatching {
+      if (windowManager.state.value.windows.isEmpty()) {
+        openConsoleWindow(HorusScreen.HOME_DASHBOARD, allowNewInstance = false)
+        windowManager.pushNotification(
+          title = "HORUS Virtual Desktop Ready",
+          message = if (windowManager.state.value.nativeFreeformSupported) {
+            "Native Android freeform windowing detected; Work Profile launches pass window bounds."
+          } else {
+            "Using adaptive Compose multi-window engine; external Work Profile apps launch via Managed Profile OS tasks."
+          },
+          severity = SecuritySeverity.INFO,
+        )
+      }
+    }.onFailure { err ->
+      HorusStartupDiagnostics.recordSubsystemFailure(container.appContext, "InitialDesktopWindow", err)
     }
     refreshAllTelemetry()
   }
 
   fun refreshAllTelemetry() {
-    viewModelScope.launch {
-      _vaultZones.value = container.storageManager.initializeVaultStructure()
-      _selectedZoneFiles.value = container.storageManager.listZoneFiles(_selectedZone.value)
-      _hostAccessResult.value = container.storageManager.queryApprovedHostFiles()
-      _workProfileStatus.value = container.workProfileManager.inspectProfileStatus()
-      _keystoreStatus.value = container.securityAuditor.inspectKeystore()
-      _hostApps.value = container.hostAppIntegrationManager.queryLauncherHostApps()
-      _gmsReport.value = container.gmsDiagnosticManager.runLiveDiagnostics()
+    viewModelScope.launch(vmExceptionHandler) {
+      val appCtx = container.appContext
+      HorusStartupDiagnostics.recordMilestone(appCtx, "TELEMETRY_REFRESH_START")
+      val warnings = mutableListOf<StartupWarningItem>()
+
+      suspend fun <T> runIsolated(subsystem: String, block: suspend () -> T): T? {
+        return runCatching {
+          withContext(Dispatchers.IO) { block() }
+        }.onFailure { err ->
+          HorusStartupDiagnostics.recordSubsystemFailure(appCtx, subsystem, err)
+          val redacted = HorusStartupDiagnostics.formatRedactedError(err)
+          warnings += StartupWarningItem(subsystem = subsystem, summary = redacted)
+          windowManager.pushNotification(
+            title = "$subsystem Telemetry Degraded",
+            message = redacted,
+            severity = SecuritySeverity.WARNING,
+          )
+        }.getOrNull()
+      }
+
+      runIsolated("VaultStorage") {
+        container.storageManager.initializeVaultStructure()
+      }?.let { _vaultZones.value = it }
+
+      runIsolated("VaultZoneFiles") {
+        container.storageManager.listZoneFiles(_selectedZone.value)
+      }?.let { _selectedZoneFiles.value = it }
+
+      runIsolated("HostSafBridge") {
+        container.storageManager.queryApprovedHostFiles()
+      }?.let { _hostAccessResult.value = it }
+
+      runIsolated("WorkProfile") {
+        container.workProfileManager.inspectProfileStatus()
+      }?.let { _workProfileStatus.value = it } ?: run {
+        if (_workProfileStatus.value == null) {
+          _workProfileStatus.value = WorkProfileStatus(
+            capabilityState = ProfileCapabilityState.UNSUPPORTED_BY_DEVICE,
+            supportsManagedUsers = false,
+            isDeviceAdminActive = false,
+            isProfileOwner = false,
+            activeUserProfilesCount = 1,
+            currentProcessUserId = 0,
+            crossProfilePasteBlocked = false,
+            shareIntoProfileBlocked = false,
+            summary = "Work Profile status check degraded; running safely in local vault mode.",
+          )
+        }
+      }
+
+      runIsolated("KeystoreVault") {
+        container.securityAuditor.inspectKeystore()
+      }?.let { _keystoreStatus.value = it }
+
+      val resolvedHostApps = runIsolated("HostApps") {
+        container.hostAppIntegrationManager.queryLauncherHostApps()
+      }?.also { _hostApps.value = it } ?: _hostApps.value
+
+      runIsolated("GmsDiagnostics") {
+        container.gmsDiagnosticManager.runLiveDiagnostics()
+      }?.let { _gmsReport.value = it }
+
+      val verifiedSet = runIsolated("WorkProfilePackages") {
+        val dbApps = container.coreRepository.getAppsSnapshot()
+        val verified = container.workProfileManager.listVerifiedWorkProfilePackages(
+          trackedPackages = dbApps.map { it.packageName },
+        )
+        dbApps.forEach { app ->
+          val isVerified = app.packageName in verified
+          if (isVerified && app.installState != SandboxInstallState.WORK_PROFILE_INSTALLED.name) {
+            container.coreRepository.updateInstallState(app.packageName, SandboxInstallState.WORK_PROFILE_INSTALLED.name)
+          } else if (!isVerified && app.installState == SandboxInstallState.WORK_PROFILE_INSTALLED.name) {
+            container.coreRepository.updateInstallState(app.packageName, SandboxInstallState.STAGED.name)
+          }
+        }
+        verified
+      }?.also { _verifiedWorkProfilePackages.value = it } ?: _verifiedWorkProfilePackages.value
+
+      runIsolated("AppIcons") {
+        val dbApps = container.coreRepository.getAppsSnapshot()
+        val existing = _appIcons.value
+        val updated = LinkedHashMap<String, ImageBitmap>(existing)
+        dbApps.forEach { app ->
+          val isVerified = app.packageName in verifiedSet
+          HorusAppIconResolver.resolveOriginalAppIcon(
+            context = appCtx,
+            workProfileManager = container.workProfileManager,
+            packageName = app.packageName,
+            isVerifiedWorkProfile = isVerified,
+            vaultPath = app.vaultPath,
+            allowHostLookup = false,
+          )?.let { bmp -> updated[app.packageName] = bmp }
+        }
+        resolvedHostApps.forEach { hostApp ->
+          if (hostApp.packageName !in updated) {
+            HorusAppIconResolver.resolveOriginalAppIcon(
+              context = appCtx,
+              workProfileManager = container.workProfileManager,
+              packageName = hostApp.packageName,
+              isVerifiedWorkProfile = false,
+              vaultPath = null,
+              allowHostLookup = true,
+            )?.let { bmp -> updated[hostApp.packageName] = bmp }
+          }
+        }
+        updated.toMap()
+      }?.let { _appIcons.value = it }
+
+      _startupWarnings.value = warnings
+      HorusStartupDiagnostics.recordMilestone(
+        appCtx,
+        "TELEMETRY_REFRESH_DONE",
+        "warnings=${warnings.size}",
+      )
     }
   }
 
@@ -248,8 +425,7 @@ class HorusViewModel(
   }
 
   fun openAppCompanionWindow(app: SandboxAppEntity, allowNewInstance: Boolean = false) {
-    val isInstalled = app.installState == SandboxInstallState.WORK_PROFILE_INSTALLED.name ||
-      container.workProfileManager.isInstalledInAnyProfile(app.packageName)
+    val isInstalled = container.workProfileManager.verifyInstalledInWorkProfile(app.packageName)
     val processState = if (isInstalled) {
       AppProcessState.WORK_PROFILE_COMPANION
     } else {
@@ -535,6 +711,51 @@ class HorusViewModel(
     }
   }
 
+  fun cloneHostAppToWorkProfile(packageName: String) {
+    viewModelScope.launch {
+      val map = _cloneStates.value.toMutableMap()
+      map[packageName] = CloneInstallState.Extracting
+      _cloneStates.value = map
+
+      container.hostAppIntegrationManager.cloneHostAppToWorkProfile(
+        packageName = packageName,
+        workProfileManager = container.workProfileManager,
+        onStateChange = { st ->
+          val cur = _cloneStates.value.toMutableMap()
+          cur[packageName] = st
+          _cloneStates.value = cur
+          when (st) {
+            is CloneInstallState.Installed -> {
+              _messages.tryEmit(st.message)
+              refreshAllTelemetry()
+            }
+            is CloneInstallState.Failed -> {
+              _messages.tryEmit(st.reason)
+            }
+            is CloneInstallState.Extracting -> {
+              _messages.tryEmit("جاري استخراج ملفات APK للتطبيق $packageName...")
+            }
+            is CloneInstallState.Installing -> {
+              _messages.tryEmit("جاري تثبيت $packageName في بيئة HORUS Work Profile...")
+            }
+            CloneInstallState.Idle -> Unit
+          }
+        },
+      )
+    }
+  }
+
+  fun launchWorkProfileApp(packageName: String) {
+    viewModelScope.launch {
+      val res = container.workProfileManager.launchIsolatedPackageWithOptions(packageName)
+      if (res.launched) {
+        _messages.tryEmit(res.detail)
+      } else {
+        _messages.tryEmit("تعذر تشغيل التطبيق في Work Profile: ${res.detail}")
+      }
+    }
+  }
+
   fun setRequireTrustedSignature(required: Boolean) {
     viewModelScope.launch { container.preferencesRepository.setRequireTrustedSignature(required) }
   }
@@ -624,6 +845,13 @@ class HorusViewModel(
     val inspection: PackageInspectionReport?,
   )
 
+  private data class DesktopIdentityPart(
+    val displayProfile: VirtualDisplayProfileState,
+    val desktopState: DesktopWorkspaceState,
+    val verifiedWorkProfilePackages: Set<String>,
+    val appIcons: Map<String, ImageBitmap>,
+  )
+
   private data class DiagnosticsPart(
     val isInspecting: Boolean,
     val workProfileStatus: WorkProfileStatus?,
@@ -631,6 +859,8 @@ class HorusViewModel(
     val hostApps: List<HostAppInfo>,
     val keystoreStatus: KeystoreStatus?,
     val lastSu: VirtualSuDecision?,
+    val startupWarnings: List<StartupWarningItem>,
+    val cloneStates: Map<String, CloneInstallState>,
   )
 
   class Factory(private val container: HorusContainer) : ViewModelProvider.Factory {

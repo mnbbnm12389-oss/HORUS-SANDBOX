@@ -187,9 +187,12 @@ class HorusStorageManager(
   }
 
   suspend fun appendAuditLogLine(line: String) = withContext(Dispatchers.IO) {
-    val logFile = resolveSafeZoneFile(VaultZone.LOGS, "horus_security_audit.log")
-    val stamp = SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS", Locale.US).format(Date())
-    logFile.appendText("[$stamp] $line\n")
+    runCatching {
+      val logFile = resolveSafeZoneFile(VaultZone.LOGS, "horus_security_audit.log")
+      val stamp = SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS", Locale.US).format(Date())
+      logFile.appendText("[$stamp] $line\n")
+    }
+    Unit
   }
 
   suspend fun setHostFileAccessEnabled(enabled: Boolean) {
@@ -257,11 +260,6 @@ class HorusStorageManager(
     val treeUriStr = preferences.approvedHostTreeUriFlow.first()
       ?: return@withContext HostAccessResult.Allowed(treeUri = null, files = emptyList())
 
-    val treeUri = Uri.parse(treeUriStr)
-    val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(
-      treeUri,
-      DocumentsContract.getTreeDocumentId(treeUri),
-    )
     val results = mutableListOf<HostFileEntry>()
     val projection = arrayOf(
       DocumentsContract.Document.COLUMN_DOCUMENT_ID,
@@ -270,6 +268,11 @@ class HorusStorageManager(
       DocumentsContract.Document.COLUMN_SIZE,
     )
     runCatching {
+      val treeUri = Uri.parse(treeUriStr)
+      val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(
+        treeUri,
+        DocumentsContract.getTreeDocumentId(treeUri),
+      )
       context.contentResolver.query(childrenUri, projection, null, null, null)?.use { cursor ->
         val idIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
         val nameIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_DISPLAY_NAME)

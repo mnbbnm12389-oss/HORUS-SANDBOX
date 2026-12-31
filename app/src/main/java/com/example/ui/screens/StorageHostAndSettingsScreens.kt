@@ -14,19 +14,30 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Apps
 import androidx.compose.material.icons.filled.Backup
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.DeleteForever
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Launch
+import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Restore
 import androidx.compose.material.icons.filled.UploadFile
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -43,11 +54,16 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import com.example.core.db.BackupRecordEntity
+import com.example.sandboxprofile.CloneInstallState
 import com.example.sandboxprofile.HostAppCategory
 import com.example.storage.HostAccessResult
 import com.example.storage.VaultFileEntry
 import com.example.storage.VaultZone
+import com.example.ui.theme.HorusAmber
+import com.example.ui.theme.HorusCyan
+import com.example.ui.theme.HorusEmerald
 import com.example.ui.HorusUiState
+import com.example.ui.components.HorusBadgedAppIcon
 import com.example.ui.components.HorusEmptyState
 import com.example.ui.components.HorusNoticeBanner
 import com.example.ui.components.HorusPanel
@@ -246,6 +262,8 @@ fun FileManagerScreen(
 fun HostApplicationsScreen(
   state: HorusUiState,
   onLaunchHostApp: (String) -> Unit,
+  onCloneHostApp: (String) -> Unit = {},
+  onLaunchWorkProfileApp: (String) -> Unit = {},
   modifier: Modifier = Modifier,
 ) {
   var selectedCategory by remember { mutableStateOf<HostAppCategory?>(null) }
@@ -263,8 +281,8 @@ fun HostApplicationsScreen(
   ) {
     item {
       HorusSectionHeader(
-        title = "Host Applications",
-        subtitle = "Launches host-installed apps via standard Android intents without copying or cloning",
+        title = "Host Applications (تطبيقات الهاتف)",
+        subtitle = "اكتشاف تطبيقات الهاتف ونسخها/تثبيتها بأمان داخل HORUS Work Profile مع الحفاظ التام على التطبيقات الأصلية",
       )
     }
 
@@ -274,7 +292,7 @@ fun HostApplicationsScreen(
           FilterChip(
             selected = selectedCategory == null,
             onClick = { selectedCategory = null },
-            label = { Text("All (${state.hostApps.size})") },
+            label = { Text("الكل (${state.hostApps.size})") },
           )
         }
         items(HostAppCategory.entries) { cat ->
@@ -294,30 +312,143 @@ fun HostApplicationsScreen(
       item {
         HorusEmptyState(
           icon = Icons.Filled.Launch,
-          title = "No Launcher Activities Visible",
-          description = "Android <queries> filters discover launcher-capable apps like Camera, Browser, Calculator, and Settings on real devices.",
+          title = "لا توجد تطبيقات معروضة",
+          description = "يتم فحص تطبيقات النظام والمستخدم المثبتة على الهاتف باستخدام واجهات حزم نظام Android.",
         )
       }
     } else {
       items(filteredApps, key = { it.packageName }) { app ->
+        val isVerifiedInWorkProfile = state.isVerifiedInWorkProfile(app.packageName)
+        val cloneState = state.cloneStates[app.packageName] ?: CloneInstallState.Idle
+
         HorusPanel {
           Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
             verticalAlignment = Alignment.CenterVertically,
           ) {
+            HorusBadgedAppIcon(
+              packageName = app.packageName,
+              displayName = app.label,
+              appIcon = state.appIcons[app.packageName],
+              fallbackIcon = Icons.Filled.Apps,
+              showWorkProfileBadge = isVerifiedInWorkProfile,
+              iconSize = 44.dp,
+              badgeTestTag = "host_screen_badge_${app.packageName}",
+            )
             Column(modifier = Modifier.weight(1f)) {
               Text(app.label, style = MaterialTheme.typography.titleMedium)
-              Text(app.packageName, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-              Text("${app.category.label} • ${if (app.isSystemApp) "System" else "User"}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+              Text(
+                app.packageName,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+              )
+              Text(
+                text = "${app.category.label} • ${if (app.isSystemApp) "نظام" else "مستخدم"}${if (app.splitCount > 1) " • ${app.splitCount} Splits" else ""}",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+              )
             }
+
+            // Real State Indicator
+            when {
+              cloneState is CloneInstallState.Extracting -> {
+                Row(
+                  verticalAlignment = Alignment.CenterVertically,
+                  horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                  CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp, color = HorusCyan)
+                  HorusStatusBadge(label = "جاري النسخ", tone = HorusTone.CYAN)
+                }
+              }
+              cloneState is CloneInstallState.Installing -> {
+                Row(
+                  verticalAlignment = Alignment.CenterVertically,
+                  horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                  CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp, color = HorusAmber)
+                  HorusStatusBadge(label = "جاري التثبيت", tone = HorusTone.AMBER)
+                }
+              }
+              cloneState is CloneInstallState.Installed || isVerifiedInWorkProfile -> {
+                HorusStatusBadge(label = "تم التثبيت", tone = HorusTone.EMERALD)
+              }
+              cloneState is CloneInstallState.Failed -> {
+                HorusStatusBadge(label = "فشل التثبيت", tone = HorusTone.CRIMSON)
+              }
+              else -> Unit
+            }
+          }
+
+          if (cloneState is CloneInstallState.Failed) {
+            Spacer(Modifier.height(6.dp))
+            Surface(
+              shape = RoundedCornerShape(8.dp),
+              color = HorusCrimson.copy(alpha = 0.12f),
+              border = BorderStroke(1.dp, HorusCrimson.copy(alpha = 0.4f)),
+              modifier = Modifier.fillMaxWidth(),
+            ) {
+              Text(
+                text = cloneState.reason,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.error,
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+              )
+            }
+          }
+
+          Spacer(Modifier.height(8.dp))
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+          ) {
             FilledTonalButton(
               onClick = { onLaunchHostApp(app.packageName) },
-              modifier = Modifier.testTag("launch_host_${app.packageName}"),
+              modifier = Modifier
+                .weight(1f)
+                .testTag("launch_host_${app.packageName}"),
             ) {
-              Icon(Icons.Filled.Launch, contentDescription = null)
+              Icon(Icons.Filled.Launch, contentDescription = null, modifier = Modifier.size(16.dp))
               Spacer(Modifier.width(6.dp))
-              Text("Open")
+              Text("فتح على الهاتف")
+            }
+
+            if (isVerifiedInWorkProfile) {
+              Button(
+                onClick = { onLaunchWorkProfileApp(app.packageName) },
+                colors = ButtonDefaults.buttonColors(containerColor = HorusEmerald),
+                modifier = Modifier
+                  .weight(1f)
+                  .testTag("launch_work_profile_${app.packageName}"),
+              ) {
+                Icon(Icons.Filled.Layers, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("تشغيل في HORUS")
+              }
+            } else {
+              val isProcessing = cloneState is CloneInstallState.Extracting || cloneState is CloneInstallState.Installing
+              Button(
+                onClick = { onCloneHostApp(app.packageName) },
+                enabled = !isProcessing,
+                modifier = Modifier
+                  .weight(1f)
+                  .testTag("clone_host_${app.packageName}"),
+              ) {
+                if (isProcessing) {
+                  CircularProgressIndicator(
+                    modifier = Modifier.size(16.dp),
+                    strokeWidth = 2.dp,
+                    color = MaterialTheme.colorScheme.onPrimary,
+                  )
+                  Spacer(Modifier.width(6.dp))
+                } else {
+                  Icon(Icons.Filled.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                  Spacer(Modifier.width(6.dp))
+                }
+                Text(
+                  if (cloneState is CloneInstallState.Failed) "إعادة المحاولة" else "نسخ إلى HORUS",
+                )
+              }
             }
           }
         }

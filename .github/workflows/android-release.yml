@@ -297,9 +297,11 @@ jobs:
           SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
           AAPT2=""
           APKSIGNER=""
+          ZIPALIGN=""
           if [ -n "$SDK_ROOT" ] && [ -d "${SDK_ROOT}/build-tools" ]; then
             AAPT2=$(find "${SDK_ROOT}/build-tools" -name aapt2 -type f 2>/dev/null | sort -V | tail -n1 || true)
             APKSIGNER=$(find "${SDK_ROOT}/build-tools" -name apksigner -type f 2>/dev/null | sort -V | tail -n1 || true)
+            ZIPALIGN=$(find "${SDK_ROOT}/build-tools" -name zipalign -type f 2>/dev/null | sort -V | tail -n1 || true)
           fi
 
           if [ -n "$AAPT2" ]; then
@@ -309,6 +311,11 @@ jobs:
               echo "::error::APK package ID mismatch. Expected '${APP_ID}', got: ${BADGING_LINE}"
               exit 1
             fi
+          fi
+
+          if [ -n "$ZIPALIGN" ]; then
+            "$ZIPALIGN" -c -v 4 "$RAW_APK" >/dev/null
+            echo "Verified 4-byte APK zipalign compliance."
           fi
 
           CERT_SHA256="unavailable"
@@ -334,6 +341,10 @@ jobs:
             if [ "$EFFECTIVE_MODE" = "development-debug" ]; then
               echo "> **Warning:** This is a **debug-signed development pre-release** for real-device testing only. Do not distribute this build as a production release."
               echo ""
+              if printf '%s' "$SIGNING_PERSISTENCE" | grep -q "Ephemeral"; then
+                echo "> **Install Note:** Signed with an **ephemeral** debug key because \`HORUS_DEBUG_KEYSTORE_BASE64\` is not configured. If an older HORUS SANDBOX build is already installed (including inside a Work Profile), uninstall it from all users before installing this APK or Android will reject the update with a signature mismatch."
+                echo ""
+              fi
             fi
             echo "| Field | Value |"
             echo "|---|---|"
