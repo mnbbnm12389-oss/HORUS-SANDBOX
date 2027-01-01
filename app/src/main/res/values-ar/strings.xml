@@ -1,0 +1,56 @@
+<resources>
+    <string name="app_name">Horus Sandbox</string>
+    <string name="work_profile_admin_desc">Horus Sandbox Managed Work Profile controller for isolated application execution and secure profile cleanup.</string>
+    <string name="nav_command">Command</string>
+    <string name="nav_packages">Packages</string>
+    <string name="nav_sandbox">Sandbox</string>
+    <string name="nav_security">Security</string>
+    <string name="cd_horus_hero">Horus Sandbox geometric obsidian security emblem</string>
+    <string name="cd_navigate_back">Navigate back</string>
+    <string name="cd_open_drawer">Open module menu</string>
+    <string name="cd_import_package">Import package archive</string>
+    <string name="cd_refresh">Refresh status</string>
+    <string name="cd_delete_secure">Securely wipe item</string>
+    <string name="cd_launch_app">Launch application</string>
+
+    <string name="horus_title">HORUS SANDBOX</string>
+    <string name="tab_home">الرئيسية</string>
+    <string name="tab_apps">التطبيقات</string>
+    <string name="tab_install">تثبيت</string>
+    <string name="tab_settings">الإعدادات</string>
+
+    <string name="home_greeting">مرحبًا بك في مدير تطبيقات HORUS — تثبيت وتشغيل آمن وسهل.</string>
+    <string name="home_stat_installed">التطبيقات المثبتة</string>
+    <string name="home_stat_vault">الخزنة / الملفات</string>
+    <string name="home_storage_title">مساحة التخزين</string>
+    <string name="home_quick_actions">الإجراءات السريعة</string>
+    <string name="home_action_browse">تصفح التطبيقات</string>
+    <string name="home_action_install">تثبيت تطبيق جديد</string>
+    <string name="home_action_settings">إعدادات اللغة</string>
+
+    <string name="apps_title">إدارة التطبيقات</string>
+    <string name="apps_subtitle">عرض وإدارة التطبيقات المثبتة وملفات APK</string>
+    <string name="apps_tab_installed">التطبيقات المثبتة</string>
+    <string name="apps_tab_imported">الحزم المستوردة</string>
+    <string name="apps_tab_history">سجل التثبيت</string>
+    <string name="apps_search_hint">ابحث عن تطبيق بالاسم أو الحزمة…</string>
+    <string name="btn_open">فتح</string>
+    <string name="btn_update">تحديث</string>
+    <string name="btn_uninstall">إلغاء التثبيت</string>
+    <string name="btn_install">تثبيت</string>
+    <string name="btn_details">التفاصيل</string>
+
+    <string name="install_title">تثبيت تطبيق جديد</string>
+    <string name="install_subtitle">اختر ملف APK أو APKS أو APKM أو XAPK للتثبيت عبر نظام Android</string>
+    <string name="install_pick_btn">اختيار ملف الحزمة (APK / Split)</string>
+    <string name="install_verdict_valid">الحزمة صالحة وجاهزة للتثبيت</string>
+    <string name="install_confirm_title">تأكيد التثبيت</string>
+    <string name="install_confirm_msg">سيتم تثبيت التطبيق بواسطة نظام Android المدمج. هل تريد المتابعة؟</string>
+
+    <string name="settings_title">الإعدادات واللغة</string>
+    <string name="settings_lang_label">لغة التطبيق (Language)</string>
+    <string name="settings_lang_arabic">العربية (Arabic)</string>
+    <string name="settings_lang_english">English (الإنجليزية)</string>
+    <string name="settings_about">عن تطبيق HORUS</string>
+    <string name="settings_about_desc">إصدار بسيط وعملي لإدارة وتثبيت التطبيقات بأمان.</string>
+</resources>

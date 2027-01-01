@@ -72,7 +72,7 @@ class HorusRedesignNavigationTest {
     // Switch through all 4 unified tabs
     composeTestRule.onNodeWithTag("nav_tab_tab_apps").performClick()
     composeTestRule.waitForIdle()
-    composeTestRule.onNodeWithTag("horus_apps_hub_screen").assertIsDisplayed()
+    composeTestRule.onNodeWithTag("simple_apps_screen").assertIsDisplayed()
 
     composeTestRule.onNodeWithTag("nav_tab_tab_tools").performClick()
     composeTestRule.waitForIdle()

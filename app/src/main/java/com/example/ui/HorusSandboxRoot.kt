@@ -62,9 +62,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.core.model.WindowDisplayState
 import com.example.ui.components.HorusAnimatedBackground
@@ -89,6 +93,9 @@ import com.example.ui.screens.SecurityCenterScreen
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.screens.VirtualEnvironmentScreen
 import com.example.ui.screens.VirtualRootManagerScreen
+import com.example.ui.screens.SimpleAppsScreen
+import com.example.ui.screens.SimpleInstallScreen
+import com.example.ui.screens.SimpleSettingsScreen
 import com.example.ui.theme.HorusAmber
 import com.example.ui.theme.HorusObsidian
 import com.example.ui.theme.HorusSlateBorder
@@ -162,9 +169,12 @@ fun HorusSandboxRoot(
     }
   }
 
-  ModalNavigationDrawer(
-    drawerState = drawerState,
-    gesturesEnabled = currentTab == HorusMainTab.DESKTOP && !isInSubScreen,
+  CompositionLocalProvider(
+    LocalLayoutDirection provides if (uiState.appLanguage == "ar") LayoutDirection.Rtl else LayoutDirection.Ltr
+  ) {
+    ModalNavigationDrawer(
+      drawerState = drawerState,
+      gesturesEnabled = currentTab == HorusMainTab.DESKTOP && !isInSubScreen,
     drawerContent = {
       ModalDrawerSheet(
         drawerContainerColor = HorusSlateDeep,
@@ -442,18 +452,12 @@ fun HorusSandboxRoot(
                   )
                 }
                 key == HorusMainTab.APPS.route -> {
-                  HorusAppsHubScreen(
+                  SimpleAppsScreen(
                     state = uiState,
-                    initialTab = requestedAppsTab,
-                    onCloneHostApp = viewModel::cloneAppWithoutWorkProfile,
-                    onLaunchWorkProfileApp = viewModel::launchWorkProfileApp,
-                    onInstallFromVault = viewModel::installIntoWorkProfile,
+                    onOpenApp = viewModel::launchWorkProfileApp,
+                    onInstallVaultApp = viewModel::installIntoWorkProfile,
                     onSecureDeleteApp = viewModel::securelyDeleteApp,
                     onOpenInstallCenter = { openTool(HorusScreen.INSTALL_CENTER) },
-                    onOpenCloneContainer = { pkg -> viewModel.openCloneContainer(context, pkg) },
-                    canLaunchWorkProvisioning = viewModel.canLaunchWorkProvisioning(),
-                    buildWorkProvisioningIntent = viewModel::buildWorkProvisioningIntent,
-                    onRefreshTelemetry = viewModel::refreshAllTelemetry,
                   )
                 }
                 key == HorusMainTab.TOOLS.route -> {
@@ -523,8 +527,6 @@ fun HorusSandboxRoot(
                     onExportBackup = viewModel::exportBackupToUri,
                     onDeleteBackup = viewModel::deleteBackup,
                     onCloneInspectedPackage = viewModel::cloneInspectedPackage,
-                    onOpenCloneContainer = { pkg -> viewModel.openCloneContainer(context, pkg) },
-                    onBackupClone = viewModel::backupClone,
                     onClearCloneCache = viewModel::clearCloneCache,
                     modifier = Modifier.fillMaxSize(),
                   )
@@ -535,6 +537,7 @@ fun HorusSandboxRoot(
         }
       }
     }
+   }
   }
 }
 
@@ -628,13 +631,10 @@ private fun HorusToolSubScreenRouter(
 ) {
   val context = androidx.compose.ui.platform.LocalContext.current
   when (screen) {
-    HorusScreen.INSTALL_CENTER -> InstallCenterScreen(
+    HorusScreen.INSTALL_CENTER -> SimpleInstallScreen(
       state = state,
       onPickPackageUri = viewModel::importAndInspectPackage,
-      onInstallToProfile = viewModel::installIntoWorkProfile,
-      onReinspectLatest = viewModel::reinspectLatestPackage,
-      onCloneInspectedPackage = viewModel::cloneInspectedPackage,
-      onOpenCloneContainer = { pkg -> viewModel.openCloneContainer(context, pkg) },
+      onInstallPackage = viewModel::installIntoWorkProfile,
     )
     HorusScreen.CLONE_MANAGER -> CloneManagerScreen(
       state = state,
@@ -676,13 +676,9 @@ private fun HorusToolSubScreenRouter(
       onSecureDeleteApp = viewModel::securelyDeleteApp,
       onClearLogs = viewModel::clearSecurityLogs,
     )
-    HorusScreen.SETTINGS -> SettingsScreen(
-      state = state,
-      onToggleHostFileAccess = viewModel::setHostFileAccessEnabled,
-      onToggleRequireSignature = viewModel::setRequireTrustedSignature,
-      onToggleAutoAudit = viewModel::setAutoAuditOnImport,
-      onToggleCrossShare = viewModel::setAllowWorkProfileCrossShare,
-      onToggleCryptographicDeletion = viewModel::setCryptographicDeletionEnabled,
+    HorusScreen.SETTINGS -> SimpleSettingsScreen(
+      currentLanguage = state.appLanguage,
+      onSelectLanguage = viewModel::setAppLanguage,
     )
     HorusScreen.BACKUP_RESTORE -> BackupRestoreScreen(
       state = state,

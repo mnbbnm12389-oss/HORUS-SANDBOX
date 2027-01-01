@@ -92,6 +92,7 @@ data class HorusUiState(
   val activeCloneSession: RecentCloneSession? = null,
   val recentCloneSessions: List<RecentCloneSession> = emptyList(),
   val lastRuntimeError: String? = null,
+  val appLanguage: String = "ar",
 ) {
   fun isVerifiedInWorkProfile(packageName: String): Boolean = packageName in verifiedWorkProfilePackages
   fun isCloneExecutable(packageName: String): Boolean =
@@ -216,6 +217,9 @@ class HorusViewModel(
       HorusStartupDiagnostics.recordSubsystemFailure(container.appContext, "SettingsFlow", err)
       emit(SandboxSettingsState())
     },
+    container.preferencesRepository.appLanguageFlow.catch { err ->
+      emit("ar")
+    },
     container.coreRepository.appsFlow.catch { err ->
       HorusStartupDiagnostics.recordSubsystemFailure(container.appContext, "RoomAppsFlow", err)
       emit(emptyList())
@@ -240,11 +244,12 @@ class HorusViewModel(
     @Suppress("UNCHECKED_CAST")
     CoreDataPart(
       settings = arr[0] as SandboxSettingsState,
-      apps = arr[1] as List<SandboxAppEntity>,
-      events = arr[2] as List<SecurityEventEntity>,
-      rules = arr[3] as List<VirtualRootRuleEntity>,
-      policies = arr[4] as List<AppSecurityPolicyEntity>,
-      backups = arr[5] as List<BackupRecordEntity>,
+      appLanguage = arr[1] as String,
+      apps = arr[2] as List<SandboxAppEntity>,
+      events = arr[3] as List<SecurityEventEntity>,
+      rules = arr[4] as List<VirtualRootRuleEntity>,
+      policies = arr[5] as List<AppSecurityPolicyEntity>,
+      backups = arr[6] as List<BackupRecordEntity>,
     )
   }
 
@@ -265,6 +270,7 @@ class HorusViewModel(
   ) { core, rt, diag, desktopIdentity, controlBar ->
     HorusUiState(
       settings = core.settings,
+      appLanguage = core.appLanguage,
       displayProfile = desktopIdentity.displayProfile,
       desktopState = desktopIdentity.desktopState,
       apps = core.apps,
@@ -1078,6 +1084,13 @@ class HorusViewModel(
     }
   }
 
+  fun setAppLanguage(languageCode: String) {
+    viewModelScope.launch {
+      container.preferencesRepository.setAppLanguage(languageCode)
+      _messages.tryEmit(if (languageCode == "ar") "تم تغيير لغة التطبيق إلى العربية" else "App language changed to English")
+    }
+  }
+
   fun createBackup() {
     viewModelScope.launch {
       val record = container.storageManager.createBackupArchive(includeLogs = true)
@@ -1132,6 +1145,7 @@ class HorusViewModel(
 
   private data class CoreDataPart(
     val settings: SandboxSettingsState,
+    val appLanguage: String,
     val apps: List<SandboxAppEntity>,
     val events: List<SecurityEventEntity>,
     val rules: List<VirtualRootRuleEntity>,

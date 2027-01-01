@@ -43,6 +43,7 @@ class HorusPreferencesRepository(private val context: Context) {
     val AUTO_AUDIT_IMPORT = booleanPreferencesKey("auto_audit_on_import")
     val ALLOW_WORK_CROSS_SHARE = booleanPreferencesKey("allow_work_profile_cross_share")
     val APPROVED_HOST_TREE_URI = stringPreferencesKey("approved_host_tree_uri")
+    val APP_LANGUAGE = stringPreferencesKey("app_language")
 
     // Virtual Desktop & Display Profile
     val DESKTOP_VIRTUAL_WIDTH_DP = intPreferencesKey("desktop_virtual_width_dp")
@@ -88,6 +89,16 @@ class HorusPreferencesRepository(private val context: Context) {
 
   val approvedHostTreeUriFlow: Flow<String?> = safePrefsData.map { prefs ->
     prefs[Keys.APPROVED_HOST_TREE_URI]
+  }
+
+  val appLanguageFlow: Flow<String> = safePrefsData.map { prefs ->
+    prefs[Keys.APP_LANGUAGE] ?: "ar"
+  }
+
+  suspend fun setAppLanguage(languageCode: String) {
+    context.horusDataStore.edit { prefs ->
+      prefs[Keys.APP_LANGUAGE] = languageCode
+    }
   }
 
   suspend fun getSettingsSnapshot(): SandboxSettingsState = settingsFlow.first()

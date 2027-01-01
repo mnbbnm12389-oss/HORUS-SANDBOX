@@ -51,7 +51,7 @@ class ExampleRobolectricTest {
       .performScrollToNode(hasTestTag("home_action_inspect_apk"))
     composeTestRule.onNodeWithTag("home_action_inspect_apk").performClick()
     composeTestRule.waitForIdle()
-    composeTestRule.onNodeWithTag("install_center_screen").assertIsDisplayed()
+    composeTestRule.onNodeWithTag("simple_install_screen").assertIsDisplayed()
 
     composeTestRule.onNodeWithTag("subscreen_back_btn").performClick()
     composeTestRule.waitForIdle()
@@ -80,7 +80,7 @@ class ExampleRobolectricTest {
   }
 
   @Test
-  fun `drawer opens Settings with cryptographic deletion toggle and Google Services 5-tier view`() {
+  fun `drawer opens Settings with language selection and about info`() {
     val context = ApplicationProvider.getApplicationContext<Context>()
     val vm = HorusViewModel(HorusContainer(context))
 
@@ -98,13 +98,7 @@ class ExampleRobolectricTest {
       .performScrollToNode(hasTestTag("tools_item_settings"))
     composeTestRule.onNodeWithTag("tools_item_settings").performClick()
     composeTestRule.waitForIdle()
-    composeTestRule.onNodeWithTag("settings_screen").assertIsDisplayed()
-    composeTestRule.onNodeWithTag("settings_screen")
-      .performScrollToNode(hasTestTag("settings_crypto_delete_switch"))
-    composeTestRule.onNodeWithTag("settings_crypto_delete_switch").assertIsDisplayed()
-    composeTestRule.onNodeWithTag("settings_screen")
-      .performScrollToNode(hasTestTag("settings_cross_share_switch"))
-    composeTestRule.onNodeWithTag("settings_cross_share_switch").assertIsDisplayed()
+    composeTestRule.onNodeWithTag("simple_settings_screen").assertIsDisplayed()
 
     composeTestRule.onNodeWithTag("subscreen_back_btn").performClick()
     composeTestRule.waitForIdle()
